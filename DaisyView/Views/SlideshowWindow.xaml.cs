@@ -14,6 +14,12 @@ using XamlAnimatedGif;
 
 namespace DaisyView.Views;
 
+public enum SlideshowWindowMode
+{
+    Fullscreen,
+    FloatingWindow
+}
+
 /// <summary>
 /// Full-screen slideshow view for viewing images
 /// Displays images stretched to maintain aspect ratio on a black background
@@ -32,8 +38,15 @@ public partial class SlideshowWindow : Window
     private Point _lastMousePosition = new();
     private Action<string>? _onAddToFavorites;
     private bool _isSkippingUnsupported = false;
+    private readonly SlideshowWindowMode _windowMode;
 
-        public SlideshowWindow(List<ImageFile> images, int activeImageIndex = 0, bool audioEnabled = true, FitsImageService? fitsImageService = null, Action<string>? onAddToFavorites = null)
+        public SlideshowWindow(
+            List<ImageFile> images,
+            int activeImageIndex = 0,
+            bool audioEnabled = true,
+            FitsImageService? fitsImageService = null,
+            Action<string>? onAddToFavorites = null,
+            SlideshowWindowMode windowMode = SlideshowWindowMode.Fullscreen)
         {
             InitializeComponent();
 
@@ -42,6 +55,8 @@ public partial class SlideshowWindow : Window
             _fitsImageService = fitsImageService;
             _audioEnabled = audioEnabled;
             _onAddToFavorites = onAddToFavorites;
+            _windowMode = windowMode;
+            ConfigureWindowMode();
             // Setup video looping timer
             _videoLoopTimer = new DispatcherTimer();
             _videoLoopTimer.Interval = AppConstants.Timing.VideoLoopCheckInterval;
@@ -80,6 +95,28 @@ public partial class SlideshowWindow : Window
                 SetFileNamePanelVisible(true, immediate: true);
             };
         }
+
+    private void ConfigureWindowMode()
+    {
+        if (_windowMode == SlideshowWindowMode.FloatingWindow)
+        {
+            Title = "DaisyView - Floating Viewer";
+            WindowStyle = WindowStyle.SingleBorderWindow;
+            WindowState = WindowState.Normal;
+            ResizeMode = ResizeMode.CanResize;
+            WindowStartupLocation = WindowStartupLocation.CenterOwner;
+            Width = 1100;
+            Height = 750;
+            Topmost = false;
+            return;
+        }
+
+        Title = "DaisyView - Slideshow";
+        WindowStyle = WindowStyle.None;
+        WindowState = WindowState.Maximized;
+        ResizeMode = ResizeMode.NoResize;
+        WindowStartupLocation = WindowStartupLocation.Manual;
+    }
 
         /// <summary>
         /// Handles MediaElement playback errors
@@ -486,6 +523,14 @@ public partial class SlideshowWindow : Window
     {
         e.Handled = true;
         var key = e.Key == Key.System ? e.SystemKey : e.Key;
+        if (_windowMode == SlideshowWindowMode.FloatingWindow
+            && key == Key.Oem6
+            && Keyboard.Modifiers == (ModifierKeys.Control | ModifierKeys.Shift))
+        {
+            Close();
+            return;
+        }
+
         switch (key)
         {
             case Key.Right:

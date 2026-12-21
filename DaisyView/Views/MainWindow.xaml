@@ -542,6 +542,17 @@
                         Margin="10,0,0,0"
                         VerticalAlignment="Center"
                         Style="{StaticResource IconButtonStyle}"
+                        ToolTip="Open floating viewer"
+                        Click="OpenFloatingViewerButton_Click">
+                    <TextBlock Text="🗗" FontSize="20" Foreground="White" />
+                </Button>
+
+                <!-- Slideshow Button -->
+                <Button Width="40"
+                        Height="40"
+                        Margin="10,0,0,0"
+                        VerticalAlignment="Center"
+                        Style="{StaticResource IconButtonStyle}"
                         ToolTip="Start slideshow"
                         Click="StartSlideshowButton_Click">
                     <TextBlock Text="⛶" FontSize="24" Foreground="White" />

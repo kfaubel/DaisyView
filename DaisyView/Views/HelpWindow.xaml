@@ -207,7 +207,23 @@
                         <TextBlock Grid.Row="5" Grid.Column="1" FontSize="11" Foreground="#666666" Margin="0,0,0,4">Mark/unmark current image</TextBlock>
 
                         <TextBlock Grid.Row="6" Grid.Column="0" FontSize="11" FontWeight="Bold" Foreground="#333333">F11</TextBlock>
-                        <TextBlock Grid.Row="6" Grid.Column="1" FontSize="11" Foreground="#666666">Toggle fullscreen mode</TextBlock>
+                        <TextBlock Grid.Row="6" Grid.Column="1" FontSize="11" Foreground="#666666" Margin="0,0,0,4">Toggle fullscreen mode</TextBlock>
+
+                        <TextBlock Grid.Row="7" Grid.Column="0" FontSize="11" FontWeight="Bold" Foreground="#333333">Ctrl+Shift+]</TextBlock>
+                        <TextBlock Grid.Row="7" Grid.Column="1" FontSize="11" Foreground="#666666">Toggle floating viewer window</TextBlock>
+                    </Grid>
+
+                    <TextBlock Text="Global Hotkey" FontSize="14" FontWeight="Bold" Foreground="#555555" Margin="0,0,0,8" />
+                    <Grid Margin="0,0,0,16">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="120" />
+                            <ColumnDefinition Width="*" />
+                        </Grid.ColumnDefinitions>
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto" />
+                        </Grid.RowDefinitions>
+                        <TextBlock Grid.Row="0" Grid.Column="0" FontSize="11" FontWeight="Bold" Foreground="#333333">Ctrl+Alt+D</TextBlock>
+                        <TextBlock Grid.Row="0" Grid.Column="1" FontSize="11" Foreground="#666666">Bring DaisyView to the foreground from any app</TextBlock>
                     </Grid>
 
                     <TextBlock Text="Slideshow Mode Shortcuts" FontSize="14" FontWeight="Bold" Foreground="#555555" Margin="0,12,0,8" />

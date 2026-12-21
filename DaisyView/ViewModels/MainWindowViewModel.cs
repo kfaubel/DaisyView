@@ -70,7 +70,9 @@ public class MainWindowViewModel : ViewModelBase, IDisposable
     private string? _currentViewStateKey;
     private readonly List<string> _navigationHistory = new();
     private bool _isSlideshowOpen;
+    private Views.SlideshowWindow? _floatingViewerWindow;
     private readonly DispatcherTimer _fileSystemRefreshTimer;
+    private readonly DispatcherTimer _settingsAutoSaveTimer;
     private string? _pendingFileSystemRefreshFolder;
     private bool _pendingMergedFileSystemRefresh;
     private string? _watchedSingleFolderPath;
@@ -332,6 +334,11 @@ public class MainWindowViewModel : ViewModelBase, IDisposable
             Interval = TimeSpan.FromMilliseconds(300)
         };
         _fileSystemRefreshTimer.Tick += FileSystemRefreshTimer_Tick;
+        _settingsAutoSaveTimer = new DispatcherTimer
+        {
+            Interval = TimeSpan.FromMinutes(1)
+        };
+        _settingsAutoSaveTimer.Tick += SettingsAutoSaveTimer_Tick;
 
         // Subscribe to file system changes to refresh the view when files are added/removed
         _fileSystemService.FileSystemChanged += OnFileSystemChanged;
@@ -341,6 +348,7 @@ public class MainWindowViewModel : ViewModelBase, IDisposable
         LoadFavorites();
         LoadThumbnailSize();
         LoadTreeViewWidth();
+        _settingsAutoSaveTimer.Start();
     }
 
     /// <summary>
@@ -419,6 +427,19 @@ public class MainWindowViewModel : ViewModelBase, IDisposable
 
         RefreshCurrentFolderSubfolders();
         NavigateToFolder(folderPath, forceRescan: true);
+    }
+
+    private void SettingsAutoSaveTimer_Tick(object? sender, EventArgs e)
+    {
+        try
+        {
+            _settingsService.SaveSettings();
+            _loggingService.LogTrace("Autosaved application settings snapshot");
+        }
+        catch (Exception ex)
+        {
+            _loggingService.LogError("Failed to autosave settings snapshot", ex);
+        }
     }
 
     /// <summary>
@@ -1582,6 +1603,97 @@ public class MainWindowViewModel : ViewModelBase, IDisposable
     }
 
     /// <summary>
+    /// Opens a movable floating viewer window using slideshow keyboard controls.
+    /// </summary>
+    public void OpenFloatingViewer()
+    {
+        if (Images.Count == 0)
+            return;
+
+        try
+        {
+            if (_floatingViewerWindow != null)
+            {
+                if (_floatingViewerWindow.WindowState == System.Windows.WindowState.Minimized)
+                {
+                    _floatingViewerWindow.WindowState = System.Windows.WindowState.Normal;
+                }
+
+                _floatingViewerWindow.Activate();
+                _floatingViewerWindow.Focus();
+                return;
+            }
+
+            var currentIndex = ActiveImage != null ? Images.IndexOf(ActiveImage) : 0;
+            _floatingViewerWindow = new Views.SlideshowWindow(
+                Images.ToList(),
+                currentIndex,
+                AudioEnabled,
+                _fitsImageService,
+                slot => AddToFavoritesSlot(slot),
+                Views.SlideshowWindowMode.FloatingWindow);
+            _floatingViewerWindow.Owner = System.Windows.Application.Current.MainWindow;
+            _floatingViewerWindow.Closed += FloatingViewerWindow_Closed;
+            _floatingViewerWindow.Show();
+            _floatingViewerWindow.Activate();
+        }
+        catch (Exception ex)
+        {
+            _loggingService.LogError("Failed to open floating viewer", ex);
+        }
+    }
+
+    /// <summary>
+    /// Toggles the floating viewer window.
+    /// </summary>
+    public void ToggleFloatingViewer()
+    {
+        if (_floatingViewerWindow != null)
+        {
+            _floatingViewerWindow.Close();
+            return;
+        }
+
+        OpenFloatingViewer();
+    }
+
+    private void FloatingViewerWindow_Closed(object? sender, EventArgs e)
+    {
+        if (_floatingViewerWindow == null)
+            return;
+
+        var closedImages = _floatingViewerWindow.GetImages();
+        foreach (var image in Images)
+        {
+            var closedImage = closedImages.FirstOrDefault(i => i.FilePath == image.FilePath);
+            if (closedImage != null)
+            {
+                image.IsMarked = closedImage.IsMarked;
+            }
+        }
+
+        var lastImage = _floatingViewerWindow.GetCurrentImage();
+        if (lastImage != null)
+        {
+            var activeImage = Images.FirstOrDefault(i => i.FilePath == lastImage.FilePath);
+            if (activeImage != null)
+            {
+                foreach (var image in Images)
+                {
+                    image.IsActive = false;
+                }
+
+                activeImage.IsActive = true;
+                ActiveImage = activeImage;
+            }
+        }
+
+        _floatingViewerWindow.Closed -= FloatingViewerWindow_Closed;
+        _floatingViewerWindow = null;
+        _loggingService.LogUserAction("Closed floating viewer", $"Last viewed: {ActiveImage?.FileName}");
+    }
+
+    /// <summary>
     /// Changes the thumbnail size and saves the setting
     /// </summary>
     public void SetThumbnailSize(string size)
@@ -1913,9 +2025,27 @@ public class MainWindowViewModel : ViewModelBase, IDisposable
         {
             _fileSystemRefreshTimer.Stop();
             _folderLoadCancellationTokenSource?.Cancel();
+            _settingsAutoSaveTimer.Stop();
+
+            try
+            {
+                _settingsService.SaveSettings();
+                _loggingService.LogTrace("Saved final settings snapshot during shutdown");
+            }
+            catch (Exception ex)
+            {
+                _loggingService.LogError("Failed to save final settings snapshot during shutdown", ex);
+            }
 
             // Unsubscribe from file system changes
             _fileSystemService.FileSystemChanged -= OnFileSystemChanged;
+
+            if (_floatingViewerWindow != null)
+            {
+                _floatingViewerWindow.Closed -= FloatingViewerWindow_Closed;
+                _floatingViewerWindow.Close();
+                _floatingViewerWindow = null;
+            }
             
             // Dispose managed resources
             _fileSystemService.Dispose();

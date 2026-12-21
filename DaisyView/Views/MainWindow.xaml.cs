@@ -2,10 +2,12 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media;
+using System.Windows.Interop;
 using System.Windows.Threading;
 using DaisyView.Models;
 using Forms = System.Windows.Forms;
@@ -20,6 +22,11 @@ namespace DaisyView.Views;
 /// </summary>
 public partial class MainWindow : Window
 {
+    private const int GlobalHotKeyId = 0x4441;
+    private const uint ModAlt = 0x0001;
+    private const uint ModControl = 0x0002;
+    private static readonly uint GlobalHotKeyVirtualKey = (uint)KeyInterop.VirtualKeyFromKey(Key.D);
+
     private MainWindowViewModel? _viewModel;
     private bool _isInitializingAspectRatioSelector;
     private readonly DispatcherTimer _thumbnailPriorityTimer;
@@ -28,6 +35,8 @@ public partial class MainWindow : Window
     private readonly HashSet<TreeNode> _mergedFolderNodes = new();
     private TreeNode? _lastViewedShortcut = null;
     private ProgressDialog? _currentProgressDialog;
+    private HwndSource? _windowSource;
+    private bool _globalHotKeyRegistered;
 
     public MainWindow()
     {
@@ -41,6 +50,7 @@ public partial class MainWindow : Window
 
         // Handle window closing to clean up resources and save placement
         Closing += MainWindow_Closing;
+        SourceInitialized += MainWindow_SourceInitialized;
 
         // Wire up events
         Loaded += MainWindow_Loaded;
@@ -64,6 +74,8 @@ public partial class MainWindow : Window
     /// </summary>
     private void MainWindow_Closing(object? sender, System.ComponentModel.CancelEventArgs e)
     {
+        UnregisterGlobalHotKey();
+
         // Unsubscribe from ViewModel events
         if (_viewModel != null)
         {
@@ -81,6 +93,85 @@ public partial class MainWindow : Window
         // Dispose the ViewModel
         _viewModel?.Dispose();
     }
+
+    private void MainWindow_SourceInitialized(object? sender, EventArgs e)
+    {
+        RegisterGlobalHotKey();
+    }
+
+    private void RegisterGlobalHotKey()
+    {
+        var helper = new WindowInteropHelper(this);
+        _windowSource = HwndSource.FromHwnd(helper.Handle);
+        _windowSource?.AddHook(WndProc);
+
+        _globalHotKeyRegistered = RegisterHotKey(
+            helper.Handle,
+            GlobalHotKeyId,
+            ModControl | ModAlt,
+            GlobalHotKeyVirtualKey);
+
+        if (!_globalHotKeyRegistered && _viewModel != null)
+        {
+            _viewModel.StatusMessage = "Global hotkey Ctrl+Alt+D is unavailable (already in use by another app).";
+        }
+    }
+
+    private void UnregisterGlobalHotKey()
+    {
+        if (_windowSource != null)
+        {
+            _windowSource.RemoveHook(WndProc);
+            _windowSource = null;
+        }
+
+        if (!_globalHotKeyRegistered)
+            return;
+
+        var helper = new WindowInteropHelper(this);
+        UnregisterHotKey(helper.Handle, GlobalHotKeyId);
+        _globalHotKeyRegistered = false;
+    }
+
+    private IntPtr WndProc(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled)
+    {
+        const int WmHotKey = 0x0312;
+        if (msg == WmHotKey && wParam.ToInt32() == GlobalHotKeyId)
+        {
+            BringToForegroundFromGlobalHotKey();
+            handled = true;
+        }
+
+        return IntPtr.Zero;
+    }
+
+    private void BringToForegroundFromGlobalHotKey()
+    {
+        if (WindowState == WindowState.Minimized)
+        {
+            WindowState = WindowState.Normal;
+        }
+
+        if (!IsVisible)
+        {
+            Show();
+        }
+
+        Activate();
+        var wasTopmost = Topmost;
+        Topmost = true;
+        Topmost = wasTopmost;
+        SetForegroundWindow(new WindowInteropHelper(this).Handle);
+    }
+
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern bool RegisterHotKey(IntPtr hWnd, int id, uint fsModifiers, uint vk);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern bool UnregisterHotKey(IntPtr hWnd, int id);
+
+    [DllImport("user32.dll")]
+    private static extern bool SetForegroundWindow(IntPtr hWnd);
 
     /// <summary>
     /// Restores window size and position from saved settings
@@ -992,12 +1083,17 @@ public partial class MainWindow : Window
     }
 
     /// <summary>
-    /// Handles keyboard input (F11 to open slideshow, Ctrl+A to select all)
+    /// Handles keyboard input (Ctrl+Shift+] toggle floating viewer, F11 slideshow, Ctrl+A select all)
     /// </summary>
     private void MainWindow_PreviewKeyDown(object sender, KeyEventArgs e)
     {
         var key = e.Key == Key.System ? e.SystemKey : e.Key;
-        if (key == Key.F11)
+        if (key == Key.Oem6 && Keyboard.Modifiers == (ModifierKeys.Control | ModifierKeys.Shift))
+        {
+            _viewModel?.ToggleFloatingViewer();
+            e.Handled = true;
+        }
+        else if (key == Key.F11)
         {
             DismissOpenTooltip();
             OpenSlideshowWithMarkedActionPrompt();
@@ -1056,6 +1152,14 @@ public partial class MainWindow : Window
     private void StartSlideshowButton_Click(object sender, RoutedEventArgs e)
     {
         OpenSlideshowWithMarkedActionPrompt();
+    }
+
+    /// <summary>
+    /// Handles toolbar floating viewer button click.
+    /// </summary>
+    private void OpenFloatingViewerButton_Click(object sender, RoutedEventArgs e)
+    {
+        _viewModel?.OpenFloatingViewer();
     }
 
     /// <summary>
