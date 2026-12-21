@@ -1751,7 +1751,6 @@ public class MainWindowViewModel : ViewModelBase, IDisposable
                 _fitsImageService,
                 slot => AddToFavoritesSlot(slot),
                 Views.SlideshowWindowMode.FloatingWindow);
-            _floatingViewerWindow.Owner = System.Windows.Application.Current.MainWindow;
             _floatingViewerWindow.Closed += FloatingViewerWindow_Closed;
             _floatingViewerWindow.Show();
             _floatingViewerWindow.Activate();
@@ -1810,6 +1809,22 @@ public class MainWindowViewModel : ViewModelBase, IDisposable
         _floatingViewerWindow.Closed -= FloatingViewerWindow_Closed;
         _floatingViewerWindow = null;
         _loggingService.LogUserAction("Closed floating viewer", $"Last viewed: {ActiveImage?.FileName}");
+
+        var mainWindow = System.Windows.Application.Current?.MainWindow;
+        if (mainWindow != null)
+        {
+            if (mainWindow.WindowState == System.Windows.WindowState.Minimized)
+            {
+                mainWindow.WindowState = System.Windows.WindowState.Normal;
+            }
+
+            if (!mainWindow.IsVisible)
+            {
+                mainWindow.Show();
+            }
+
+            mainWindow.Activate();
+        }
     }
 
     /// <summary>
