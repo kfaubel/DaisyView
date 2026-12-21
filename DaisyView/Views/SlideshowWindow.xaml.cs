@@ -523,9 +523,11 @@ public partial class SlideshowWindow : Window
     {
         e.Handled = true;
         var key = e.Key == Key.System ? e.SystemKey : e.Key;
+        var modifiers = Keyboard.Modifiers;
         if (_windowMode == SlideshowWindowMode.FloatingWindow
             && key == Key.Oem6
-            && Keyboard.Modifiers == (ModifierKeys.Control | ModifierKeys.Shift))
+            && (modifiers == (ModifierKeys.Control | ModifierKeys.Shift)
+                || modifiers == (ModifierKeys.Control | ModifierKeys.Alt)))
         {
             Close();
             return;

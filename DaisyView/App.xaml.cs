@@ -1,7 +1,9 @@
 using System;
 using System.Diagnostics;
+using System.Globalization;
 using System.IO;
 using System.Reflection;
+using System.Runtime.InteropServices;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Media;
@@ -43,7 +45,7 @@ public partial class App : Application
             LogStartupTime("LoggingService initialized");
 
             var appSettings = _settingsService.GetSettings();
-            LogSystemInfo();
+            LogSystemInfo(e.Args);
             
             _updateCheckService = new UpdateCheckService(
                 _loggingService,
@@ -234,7 +236,7 @@ public partial class App : Application
     /// <summary>
     /// Logs system information at startup for diagnostics
     /// </summary>
-    private void LogSystemInfo()
+    private void LogSystemInfo(string[] startupArgs)
     {
         try
         {
@@ -242,11 +244,40 @@ public partial class App : Application
             var processorCount = Environment.ProcessorCount;
             var totalMemory = GC.GetTotalMemory(false) / (1024 * 1024); // MB
             var appVersion = Assembly.GetExecutingAssembly().GetName().Version?.ToString() ?? "unknown";
+            var argsPreview = startupArgs.Length == 0 ? "(none)" : string.Join(" ", startupArgs);
+            var inputLanguage = "(unknown)";
+            try
+            {
+                inputLanguage = System.Windows.Input.InputLanguageManager.Current.CurrentInputLanguage?.Name ?? "(null)";
+            }
+            catch
+            {
+                // Input language may not be available in some startup states.
+            }
 
             _loggingService?.LogInfo(
                 "=== System Information === OS: {OSVersion} | Processors: {ProcessorCount} | " +
                 "Available Memory: {TotalMemoryMb}MB | DaisyView Version: {AppVersion}",
                 osVersion, processorCount, totalMemory, appVersion);
+            _loggingService?.LogInfo(
+                "=== Runtime Information === Framework: {FrameworkDescription} | OSDescription: {OSDescription} | " +
+                "OSArch: {OSArchitecture} | ProcessArch: {ProcessArchitecture} | Is64BitProcess: {Is64BitProcess}",
+                RuntimeInformation.FrameworkDescription,
+                RuntimeInformation.OSDescription,
+                RuntimeInformation.OSArchitecture,
+                RuntimeInformation.ProcessArchitecture,
+                Environment.Is64BitProcess);
+            _loggingService?.LogInfo(
+                "=== Startup Context === Machine: {MachineName} | User: {UserName} | CurrentDirectory: {CurrentDirectory} | StartupArgs: {StartupArgs}",
+                Environment.MachineName,
+                Environment.UserName,
+                Environment.CurrentDirectory,
+                argsPreview);
+            _loggingService?.LogInfo(
+                "=== Locale Information === CurrentCulture: {CurrentCulture} | CurrentUICulture: {CurrentUICulture} | InputLanguage: {InputLanguage}",
+                CultureInfo.CurrentCulture.Name,
+                CultureInfo.CurrentUICulture.Name,
+                inputLanguage);
         }
         catch (Exception ex)
         {

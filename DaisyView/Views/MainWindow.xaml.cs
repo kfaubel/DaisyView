@@ -1083,12 +1083,16 @@ public partial class MainWindow : Window
     }
 
     /// <summary>
-    /// Handles keyboard input (Ctrl+Shift+] toggle floating viewer, F11 slideshow, Ctrl+A select all)
+    /// Handles keyboard input (floating toggle, fullscreen shortcuts, selection, and folder navigation)
     /// </summary>
     private void MainWindow_PreviewKeyDown(object sender, KeyEventArgs e)
     {
         var key = e.Key == Key.System ? e.SystemKey : e.Key;
-        if (key == Key.Oem6 && Keyboard.Modifiers == (ModifierKeys.Control | ModifierKeys.Shift))
+        var modifiers = Keyboard.Modifiers;
+        var floatingTogglePressed = key == Key.Oem6
+            && (modifiers == (ModifierKeys.Control | ModifierKeys.Shift)
+                || modifiers == (ModifierKeys.Control | ModifierKeys.Alt));
+        if (floatingTogglePressed)
         {
             _viewModel?.ToggleFloatingViewer();
             e.Handled = true;
@@ -1102,6 +1106,12 @@ public partial class MainWindow : Window
         else if (key == Key.A && Keyboard.Modifiers == ModifierKeys.Control)
         {
             _viewModel?.SelectAll();
+            e.Handled = true;
+        }
+        else if (key == Key.F && Keyboard.Modifiers == ModifierKeys.Shift)
+        {
+            DismissOpenTooltip();
+            OpenSlideshowWithMarkedActionPrompt();
             e.Handled = true;
         }
         else if (Keyboard.Modifiers == ModifierKeys.None)

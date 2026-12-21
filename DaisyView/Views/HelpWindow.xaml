@@ -186,6 +186,8 @@
                             <RowDefinition Height="Auto" />
                             <RowDefinition Height="Auto" />
                             <RowDefinition Height="Auto" />
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="Auto" />
                         </Grid.RowDefinitions>
 
                         <TextBlock Grid.Row="0" Grid.Column="0" FontSize="11" FontWeight="Bold" Foreground="#333333" Margin="0,0,0,4">Ctrl+A</TextBlock>
@@ -209,8 +211,14 @@
                         <TextBlock Grid.Row="6" Grid.Column="0" FontSize="11" FontWeight="Bold" Foreground="#333333">F11</TextBlock>
                         <TextBlock Grid.Row="6" Grid.Column="1" FontSize="11" Foreground="#666666" Margin="0,0,0,4">Toggle fullscreen mode</TextBlock>
 
-                        <TextBlock Grid.Row="7" Grid.Column="0" FontSize="11" FontWeight="Bold" Foreground="#333333">Ctrl+Shift+]</TextBlock>
-                        <TextBlock Grid.Row="7" Grid.Column="1" FontSize="11" Foreground="#666666">Toggle floating viewer window</TextBlock>
+                        <TextBlock Grid.Row="7" Grid.Column="0" FontSize="11" FontWeight="Bold" Foreground="#333333">Ctrl+Shift+] / Ctrl+Alt+]</TextBlock>
+                        <TextBlock Grid.Row="7" Grid.Column="1" FontSize="11" Foreground="#666666" Margin="0,0,0,4">Toggle floating viewer window</TextBlock>
+
+                        <TextBlock Grid.Row="8" Grid.Column="0" FontSize="11" FontWeight="Bold" Foreground="#333333" Margin="0,0,0,4">Shift+F</TextBlock>
+                        <TextBlock Grid.Row="8" Grid.Column="1" FontSize="11" Foreground="#666666" Margin="0,0,0,4">Toggle fullscreen mode</TextBlock>
+
+                        <TextBlock Grid.Row="9" Grid.Column="0" FontSize="11" FontWeight="Bold" Foreground="#333333">F</TextBlock>
+                        <TextBlock Grid.Row="9" Grid.Column="1" FontSize="11" Foreground="#666666">Jump to next favorite folder</TextBlock>
                     </Grid>
 
                     <TextBlock Text="Global Hotkey" FontSize="14" FontWeight="Bold" Foreground="#555555" Margin="0,0,0,8" />
