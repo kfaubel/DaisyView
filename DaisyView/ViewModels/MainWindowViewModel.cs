@@ -41,6 +41,8 @@ public class FolderNavigationEventArgs : EventArgs
 /// </summary>
 public class MainWindowViewModel : ViewModelBase, IDisposable
 {
+    private const int SessionFolderCacheCapacity = 10;
+
     private bool _disposed = false;
     private readonly SettingsService _settingsService;
     private readonly LoggingService _loggingService;
@@ -76,6 +78,10 @@ public class MainWindowViewModel : ViewModelBase, IDisposable
     private string? _pendingFileSystemRefreshFolder;
     private bool _pendingMergedFileSystemRefresh;
     private string? _watchedSingleFolderPath;
+    private readonly Dictionary<string, List<ImageFile>> _sessionFolderCache = new(StringComparer.OrdinalIgnoreCase);
+    private readonly LinkedList<string> _sessionFolderCacheLru = new();
+    private readonly object _sessionFolderCacheLock = new();
+    private readonly CancellationTokenSource _cacheWarmupCancellationTokenSource = new();
 
     // Commands
     private ICommand? _navigateToFolderCommand;
@@ -349,6 +355,7 @@ public class MainWindowViewModel : ViewModelBase, IDisposable
         LoadThumbnailSize();
         LoadTreeViewWidth();
         _settingsAutoSaveTimer.Start();
+        _ = WarmFavoriteFolderCachesAsync(_cacheWarmupCancellationTokenSource.Token);
     }
 
     /// <summary>
@@ -557,6 +564,93 @@ public class MainWindowViewModel : ViewModelBase, IDisposable
         }
     }
 
+    private bool TryGetSessionFolderCache(string folderPath, out List<ImageFile> images)
+    {
+        lock (_sessionFolderCacheLock)
+        {
+            if (!_sessionFolderCache.TryGetValue(folderPath, out images!))
+            {
+                images = new List<ImageFile>();
+                return false;
+            }
+
+            _sessionFolderCacheLru.Remove(folderPath);
+            _sessionFolderCacheLru.AddFirst(folderPath);
+            return true;
+        }
+    }
+
+    private void StoreSessionFolderCache(string folderPath, List<ImageFile> images)
+    {
+        lock (_sessionFolderCacheLock)
+        {
+            _sessionFolderCache[folderPath] = images;
+            _sessionFolderCacheLru.Remove(folderPath);
+            _sessionFolderCacheLru.AddFirst(folderPath);
+
+            while (_sessionFolderCacheLru.Count > SessionFolderCacheCapacity)
+            {
+                var evictedFolder = _sessionFolderCacheLru.Last?.Value;
+                if (string.IsNullOrWhiteSpace(evictedFolder))
+                    break;
+
+                _sessionFolderCacheLru.RemoveLast();
+                _sessionFolderCache.Remove(evictedFolder);
+                _loggingService.LogTrace("Evicted folder from session cache: {FolderPath}", evictedFolder);
+            }
+        }
+    }
+
+    private async Task WarmFavoriteFolderCachesAsync(CancellationToken cancellationToken)
+    {
+        try
+        {
+            // Prioritize startup responsiveness: let active folder load first.
+            await Task.Delay(TimeSpan.FromSeconds(2), cancellationToken);
+
+            var favoriteFolders = _settingsService.GetFavoriteFolders()
+                .Where(path => !string.IsNullOrWhiteSpace(path))
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToList();
+
+            foreach (var favoriteFolder in favoriteFolders)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+
+                while (_isNavigating && !_disposed)
+                {
+                    await Task.Delay(250, cancellationToken);
+                }
+
+                if (!_fileSystemService.PathExists(favoriteFolder))
+                    continue;
+
+                if (!TryGetSessionFolderCache(favoriteFolder, out var cachedImages))
+                {
+                    cachedImages = await _fileSystemService.GetImageFilesAsync(favoriteFolder, false);
+                    StoreSessionFolderCache(favoriteFolder, cachedImages);
+                    _loggingService.LogInfo(
+                        "Session cache warm-up: loaded favorite folder {FolderPath} with {MediaCount} media files",
+                        favoriteFolder,
+                        cachedImages.Count);
+                }
+
+                await _thumbnailService.PreloadThumbnailsForImagesAsync(cachedImages, cancellationToken);
+                _loggingService.LogTrace(
+                    "Session cache warm-up: preloaded thumbnails for favorite folder {FolderPath}",
+                    favoriteFolder);
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            _loggingService.LogTrace("Favorite folder cache warm-up cancelled");
+        }
+        catch (Exception ex)
+        {
+            _loggingService.LogWarning("Favorite folder cache warm-up failed: {Message}", ex.Message);
+        }
+    }
+
     /// <summary>
     /// Loads the thumbnail size from settings
     /// </summary>
@@ -700,17 +794,32 @@ public class MainWindowViewModel : ViewModelBase, IDisposable
             StatusMessage = "Loading folder contents...";
 
             // Load images from the new folder asynchronously with progress reporting
-            var shouldForceRescan = forceRescan || sourceNode != null;
-            var progress = new Progress<(int current, int total, string status)>(p =>
+            var shouldForceRescan = forceRescan;
+            List<ImageFile> images;
+            if (!shouldForceRescan && TryGetSessionFolderCache(folderPath, out var cachedImages))
             {
-                StatusMessage = p.status;
-            });
+                images = cachedImages;
+                StatusMessage = "Loading from in-memory cache...";
+                _loggingService.LogInfo(
+                    "Folder load milestone: session-cache hit for {FolderPath} in {ElapsedMs}ms ({MediaCount} media files)",
+                    folderPath,
+                    navigationStopwatch.ElapsedMilliseconds,
+                    images.Count);
+            }
+            else
+            {
+                var progress = new Progress<(int current, int total, string status)>(p =>
+                {
+                    StatusMessage = p.status;
+                });
 
-            var images = await _fileSystemService.GetImageFilesAsync(
-                folderPath, 
-                shouldForceRescan,
-                progress,
-                _folderLoadCancellationTokenSource.Token);
+                images = await _fileSystemService.GetImageFilesAsync(
+                    folderPath,
+                    shouldForceRescan,
+                    progress,
+                    _folderLoadCancellationTokenSource.Token);
+                StoreSessionFolderCache(folderPath, images);
+            }
 
             if (_folderLoadCancellationTokenSource.IsCancellationRequested)
             {
@@ -908,7 +1017,17 @@ public class MainWindowViewModel : ViewModelBase, IDisposable
             Images = new ObservableCollection<ImageFile>();
             StatusMessage = "Loading merged folder contents...";
 
-            var imageTasks = validFolders.Select(path => _fileSystemService.GetImageFilesAsync(path)).ToList();
+            var imageTasks = validFolders.Select(async path =>
+            {
+                if (TryGetSessionFolderCache(path, out var cachedImages))
+                {
+                    return cachedImages;
+                }
+
+                var loadedImages = await _fileSystemService.GetImageFilesAsync(path);
+                StoreSessionFolderCache(path, loadedImages);
+                return loadedImages;
+            }).ToList();
             var folderResults = await Task.WhenAll(imageTasks);
             var totalLoadedImages = folderResults.Sum(images => images.Count);
             _loggingService.LogInfo(
@@ -2026,6 +2145,7 @@ public class MainWindowViewModel : ViewModelBase, IDisposable
             _fileSystemRefreshTimer.Stop();
             _folderLoadCancellationTokenSource?.Cancel();
             _settingsAutoSaveTimer.Stop();
+            _cacheWarmupCancellationTokenSource.Cancel();
 
             try
             {
@@ -2050,6 +2170,7 @@ public class MainWindowViewModel : ViewModelBase, IDisposable
             // Dispose managed resources
             _fileSystemService.Dispose();
             _thumbnailService.Dispose();
+            _cacheWarmupCancellationTokenSource.Dispose();
             
             // Unsubscribe from image property changes
             if (_images != null)

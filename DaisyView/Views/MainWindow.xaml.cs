@@ -1094,6 +1094,7 @@ public partial class MainWindow : Window
                 || modifiers == (ModifierKeys.Control | ModifierKeys.Alt));
         if (floatingTogglePressed)
         {
+            DismissOpenTooltip();
             _viewModel?.ToggleFloatingViewer();
             e.Handled = true;
         }
@@ -1169,6 +1170,7 @@ public partial class MainWindow : Window
     /// </summary>
     private void OpenFloatingViewerButton_Click(object sender, RoutedEventArgs e)
     {
+        DismissOpenTooltip();
         _viewModel?.OpenFloatingViewer();
     }
 

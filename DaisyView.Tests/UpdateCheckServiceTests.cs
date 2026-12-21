@@ -1,4 +1,6 @@
 using Xunit;
+using System.Text.Json;
+using DaisyView.Models;
 using DaisyView.Services;
 
 namespace DaisyView.Tests;
@@ -143,6 +145,47 @@ public class UpdateCheckServiceTests
 
         // Assert - should return false as they're not valid versions
         Assert.False(result);
+    }
+
+    #endregion
+
+    #region GitHub JSON Mapping Tests
+
+    [Fact]
+    public void GitHubRelease_DeserializesSnakeCaseFields()
+    {
+        // Arrange
+        const string releaseJson = """
+        {
+          "tag_name": "v1.5.1",
+          "name": "DaisyView 1.5.1",
+          "body": "Release notes",
+          "html_url": "https://github.com/kfaubel/DaisyView/releases/tag/v1.5.1",
+          "prerelease": false,
+          "published_at": "2026-12-21T18:00:00Z",
+          "assets": [
+            {
+              "name": "DaisyView-Setup-v1.5.1.exe",
+              "browser_download_url": "https://github.com/kfaubel/DaisyView/releases/download/v1.5.1/DaisyView-Setup-v1.5.1.exe",
+              "content_type": "application/vnd.microsoft.portable-executable",
+              "size": 12345678
+            }
+          ]
+        }
+        """;
+
+        // Act
+        var release = JsonSerializer.Deserialize<GitHubRelease>(releaseJson);
+
+        // Assert
+        Assert.NotNull(release);
+        Assert.Equal("v1.5.1", release!.TagName);
+        Assert.Equal("DaisyView 1.5.1", release.Name);
+        Assert.Equal("https://github.com/kfaubel/DaisyView/releases/tag/v1.5.1", release.HtmlUrl);
+        Assert.False(release.Prerelease);
+        Assert.Single(release.Assets);
+        Assert.Equal("DaisyView-Setup-v1.5.1.exe", release.Assets[0].Name);
+        Assert.Contains("/download/v1.5.1/", release.Assets[0].BrowserDownloadUrl);
     }
 
     #endregion

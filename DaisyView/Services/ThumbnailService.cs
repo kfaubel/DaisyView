@@ -142,6 +142,34 @@ public class ThumbnailService : IDisposable
     }
 
     /// <summary>
+    /// Preloads thumbnail bytes for a folder cache entry without affecting active UI generation.
+    /// Intended for background warm-up of non-active folders.
+    /// </summary>
+    public async Task PreloadThumbnailsForImagesAsync(List<ImageFile> images, CancellationToken token)
+    {
+        if (images.Count == 0)
+            return;
+
+        await Task.Run(() =>
+        {
+            foreach (var image in images)
+            {
+                token.ThrowIfCancellationRequested();
+
+                if (image.ThumbnailGenerated && image.ThumbnailData != null)
+                    continue;
+
+                var thumbnailData = GenerateThumbnailData(image);
+                if (thumbnailData == null)
+                    continue;
+
+                image.ThumbnailData = thumbnailData;
+                image.ThumbnailGenerated = true;
+            }
+        }, token);
+    }
+
+    /// <summary>
     /// Processes a batch of thumbnails using a bounded worker pool.
     /// </summary>
     private async Task<List<ThumbnailWorkResult>> ProcessThumbnailBatchAsync(List<ImageFile> images, CancellationToken token)

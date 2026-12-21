@@ -55,11 +55,23 @@ public class UpdateCheckService
 
             var contentStream = await response.Content.ReadAsStreamAsync();
             var release = await JsonSerializer.DeserializeAsync<GitHubRelease>(contentStream, JsonOptions);
-            
-            if (release != null)
+
+            if (release == null)
             {
-                _loggingService.LogInfo("Found latest release: {TagName}", release.TagName);
+                _loggingService.LogWarning("GitHub update response could not be deserialized into a release object");
+                return null;
             }
+
+            if (string.IsNullOrWhiteSpace(release.TagName))
+            {
+                _loggingService.LogWarning(
+                    "GitHub release response missing tag_name. Name={Name}, HtmlUrl={HtmlUrl}",
+                    release.Name ?? "(null)",
+                    release.HtmlUrl ?? "(null)");
+                return null;
+            }
+
+            _loggingService.LogInfo("Found latest release: {TagName}", release.TagName);
 
             return release;
         }
