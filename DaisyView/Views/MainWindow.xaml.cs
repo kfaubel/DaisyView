@@ -1182,6 +1182,7 @@ public partial class MainWindow : Window
         if (_viewModel == null)
             return;
 
+        DismissOpenTooltip();
         _viewModel.OpenSlideshow();
 
         var markedCount = _viewModel.Images.Count(i => i.IsMarked);
@@ -1223,7 +1224,9 @@ public partial class MainWindow : Window
             if (ToolTipService.GetToolTip(element) != null)
             {
                 ToolTipService.SetIsEnabled(element, false);
-                ToolTipService.SetIsEnabled(element, true);
+                element.Dispatcher.BeginInvoke(
+                    System.Windows.Threading.DispatcherPriority.Input,
+                    new Action(() => ToolTipService.SetIsEnabled(element, true)));
                 return;
             }
             element = VisualTreeHelper.GetParent(element) as FrameworkElement;
