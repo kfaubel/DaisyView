@@ -568,14 +568,19 @@ public class MainWindowViewModel : ViewModelBase, IDisposable
     {
         lock (_sessionFolderCacheLock)
         {
-            if (!_sessionFolderCache.TryGetValue(folderPath, out images!))
+            if (!_sessionFolderCache.TryGetValue(folderPath, out var cachedImages))
             {
                 images = new List<ImageFile>();
                 return false;
             }
 
-            _sessionFolderCacheLru.Remove(folderPath);
+            // Update LRU: move to front since it was just accessed
+            if (_sessionFolderCacheLru.Contains(folderPath))
+            {
+                _sessionFolderCacheLru.Remove(folderPath);
+            }
             _sessionFolderCacheLru.AddFirst(folderPath);
+            images = cachedImages;
             return true;
         }
     }
@@ -617,9 +622,20 @@ public class MainWindowViewModel : ViewModelBase, IDisposable
             {
                 cancellationToken.ThrowIfCancellationRequested();
 
-                while (_isNavigating && !_disposed)
+                // Skip warm-up if navigation is in progress; don't block user interaction.
+                // If user is navigating, cancel cache work and retry later.
+                int navigationWaitRetries = 0;
+                while (_isNavigating && !_disposed && navigationWaitRetries < 2)
                 {
                     await Task.Delay(250, cancellationToken);
+                    navigationWaitRetries++;
+                }
+
+                // If still navigating after retries, skip this folder and move to next
+                if (_isNavigating)
+                {
+                    _loggingService.LogTrace("Session cache warm-up: skipping {FolderPath}, navigation in progress", favoriteFolder);
+                    continue;
                 }
 
                 if (!_fileSystemService.PathExists(favoriteFolder))
@@ -633,6 +649,14 @@ public class MainWindowViewModel : ViewModelBase, IDisposable
                         "Session cache warm-up: loaded favorite folder {FolderPath} with {MediaCount} media files",
                         favoriteFolder,
                         cachedImages.Count);
+                }
+
+                // Brief interruptibility check before thumbnail preload
+                cancellationToken.ThrowIfCancellationRequested();
+                if (_isNavigating)
+                {
+                    _loggingService.LogTrace("Session cache warm-up: cancelled during thumbnail preload for {FolderPath}", favoriteFolder);
+                    continue;
                 }
 
                 await _thumbnailService.PreloadThumbnailsForImagesAsync(cachedImages, cancellationToken);
