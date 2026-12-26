@@ -51,6 +51,7 @@ public class MainWindowViewModel : ViewModelBase, IDisposable
     private readonly FitsImageService _fitsImageService;
     private bool _isNavigating = false;
     private CancellationTokenSource? _folderLoadCancellationTokenSource;
+    private long _navigationGeneration;
 
     private ObservableCollection<TreeNode> _rootNodes = new();
     private TreeNode? _activeFolder;
@@ -722,7 +723,16 @@ public class MainWindowViewModel : ViewModelBase, IDisposable
         }
 
         _folderLoadCancellationTokenSource?.Cancel();
-        _ = NavigateToFolderAsync(folderPath, sourceNode, addToHistory, forceRescan);
+        _folderLoadCancellationTokenSource?.Dispose();
+        _folderLoadCancellationTokenSource = new CancellationTokenSource();
+        var navigationGeneration = Interlocked.Increment(ref _navigationGeneration);
+        _ = NavigateToFolderAsync(
+            folderPath,
+            sourceNode,
+            addToHistory,
+            forceRescan,
+            navigationGeneration,
+            _folderLoadCancellationTokenSource);
     }
 
     /// <summary>
@@ -742,13 +752,23 @@ public class MainWindowViewModel : ViewModelBase, IDisposable
         if (folderPaths == null || folderPaths.Count == 0)
             return;
 
-        _ = NavigateToFoldersAsync(folderPaths);
+        _folderLoadCancellationTokenSource?.Cancel();
+        _folderLoadCancellationTokenSource?.Dispose();
+        _folderLoadCancellationTokenSource = new CancellationTokenSource();
+        var navigationGeneration = Interlocked.Increment(ref _navigationGeneration);
+        _ = NavigateToFoldersAsync(folderPaths, navigationGeneration, _folderLoadCancellationTokenSource);
     }
 
     /// <summary>
     /// Asynchronously navigates to a folder and loads images without blocking the UI
     /// </summary>
-    private async Task NavigateToFolderAsync(string? folderPath, TreeNode? sourceNode = null, bool addToHistory = true, bool forceRescan = false)
+    private async Task NavigateToFolderAsync(
+        string? folderPath,
+        TreeNode? sourceNode,
+        bool addToHistory,
+        bool forceRescan,
+        long navigationGeneration,
+        CancellationTokenSource cancellationTokenSource)
     {
         _loggingService.LogTrace("NavigateToFolderAsync START for: {Path}", folderPath);
         
@@ -808,11 +828,6 @@ public class MainWindowViewModel : ViewModelBase, IDisposable
             // Cancel thumbnail generation for the previous folder
             _thumbnailService.CancelBackgroundGeneration();
 
-            // Create a new cancellation token source for this load operation
-            _folderLoadCancellationTokenSource?.Cancel();
-            _folderLoadCancellationTokenSource?.Dispose();
-            _folderLoadCancellationTokenSource = new CancellationTokenSource();
-
             // Clear images immediately so old tiles disappear and the grid shows blank placeholders
             Images = new ObservableCollection<ImageFile>();
             StatusMessage = "Loading folder contents...";
@@ -834,20 +849,28 @@ public class MainWindowViewModel : ViewModelBase, IDisposable
             {
                 var progress = new Progress<(int current, int total, string status)>(p =>
                 {
-                    StatusMessage = p.status;
+                    if (navigationGeneration == Volatile.Read(ref _navigationGeneration))
+                    {
+                        StatusMessage = p.status;
+                    }
                 });
 
                 images = await _fileSystemService.GetImageFilesAsync(
                     folderPath,
                     shouldForceRescan,
                     progress,
-                    _folderLoadCancellationTokenSource.Token);
-                StoreSessionFolderCache(folderPath, images);
+                    cancellationTokenSource.Token);
+                if (navigationGeneration == Volatile.Read(ref _navigationGeneration)
+                    && !cancellationTokenSource.IsCancellationRequested)
+                {
+                    StoreSessionFolderCache(folderPath, images);
+                }
             }
 
-            if (_folderLoadCancellationTokenSource.IsCancellationRequested)
+            if (navigationGeneration != Volatile.Read(ref _navigationGeneration)
+                || cancellationTokenSource.IsCancellationRequested)
             {
-                throw new OperationCanceledException(_folderLoadCancellationTokenSource.Token);
+                throw new OperationCanceledException(cancellationTokenSource.Token);
             }
             
             _loggingService.LogInfo(
@@ -999,14 +1022,20 @@ public class MainWindowViewModel : ViewModelBase, IDisposable
         }
         finally
         {
-            _isNavigating = false;
+            if (navigationGeneration == Volatile.Read(ref _navigationGeneration))
+            {
+                _isNavigating = false;
+            }
         }
     }
 
     /// <summary>
     /// Asynchronously loads and merges media files from multiple folders.
     /// </summary>
-    private async Task NavigateToFoldersAsync(List<string> folderPaths)
+    private async Task NavigateToFoldersAsync(
+        List<string> folderPaths,
+        long navigationGeneration,
+        CancellationTokenSource cancellationTokenSource)
     {
         _loggingService.LogTrace("NavigateToFoldersAsync START for {Count} folders", folderPaths.Count);
 
@@ -1021,7 +1050,13 @@ public class MainWindowViewModel : ViewModelBase, IDisposable
 
         if (validFolders.Count == 1)
         {
-            await NavigateToFolderAsync(validFolders[0]);
+            await NavigateToFolderAsync(
+                validFolders[0],
+                null,
+                true,
+                false,
+                navigationGeneration,
+                cancellationTokenSource);
             return;
         }
 
@@ -1049,10 +1084,20 @@ public class MainWindowViewModel : ViewModelBase, IDisposable
                 }
 
                 var loadedImages = await _fileSystemService.GetImageFilesAsync(path);
-                StoreSessionFolderCache(path, loadedImages);
+                if (navigationGeneration == Volatile.Read(ref _navigationGeneration)
+                    && !cancellationTokenSource.IsCancellationRequested)
+                {
+                    StoreSessionFolderCache(path, loadedImages);
+                }
                 return loadedImages;
             }).ToList();
             var folderResults = await Task.WhenAll(imageTasks);
+            if (navigationGeneration != Volatile.Read(ref _navigationGeneration)
+                || cancellationTokenSource.IsCancellationRequested)
+            {
+                throw new OperationCanceledException(cancellationTokenSource.Token);
+            }
+
             var totalLoadedImages = folderResults.Sum(images => images.Count);
             _loggingService.LogInfo(
                 "Merged folder load milestone: lists-ready in {ElapsedMs}ms ({FolderCount} folders, {MediaCount} media files before dedupe)",
@@ -1145,7 +1190,10 @@ public class MainWindowViewModel : ViewModelBase, IDisposable
         }
         finally
         {
-            _isNavigating = false;
+            if (navigationGeneration == Volatile.Read(ref _navigationGeneration))
+            {
+                _isNavigating = false;
+            }
         }
     }
 
