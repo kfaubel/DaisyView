@@ -59,7 +59,9 @@ public class SettingsService
             Directory.CreateDirectory(_settingsFolder);
 
             var json = JsonSerializer.Serialize(_currentSettings, JsonOptions);
-            File.WriteAllText(_settingsFilePath, json);
+            var tempFilePath = _settingsFilePath + ".tmp";
+            File.WriteAllText(tempFilePath, json);
+            File.Move(tempFilePath, _settingsFilePath, overwrite: true);
         }
         catch (Exception ex)
         {
@@ -78,7 +80,13 @@ public class SettingsService
             {
                 var json = File.ReadAllText(_settingsFilePath);
                 var settings = JsonSerializer.Deserialize<AppSettings>(json);
-                return settings ?? new AppSettings();
+                if (settings == null)
+                    return new AppSettings();
+
+                if (settings.SchemaVersion <= 0)
+                    settings.SchemaVersion = AppSettings.CurrentSchemaVersion;
+
+                return settings;
             }
         }
         catch (Exception ex)

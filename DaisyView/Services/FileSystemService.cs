@@ -21,7 +21,7 @@ namespace DaisyView.Services;
 /// </summary>
 public class FileSystemService : IDisposable
 {
-    private const int FolderIndexCacheVersion = 1;
+    private const int FolderIndexCacheVersion = 2;
     private const int FolderScanProgressReportInterval = 100;
 
     private sealed class FolderIndexCacheEntry
@@ -29,6 +29,7 @@ public class FileSystemService : IDisposable
         public int Version { get; set; }
         public required string FolderPath { get; set; }
         public long FolderLastWriteUtcTicks { get; set; }
+        public List<string> ShortcutSignatures { get; set; } = new();
         public List<CachedImageEntry> Items { get; set; } = new();
     }
 
@@ -496,6 +497,14 @@ public class FileSystemService : IDisposable
             if (currentLastWriteTicks != cache.FolderLastWriteUtcTicks)
                 return false;
 
+            var currentShortcutSignatures = BuildShortcutSignatures(folderPath);
+            if (!cache.ShortcutSignatures.SequenceEqual(
+                currentShortcutSignatures,
+                StringComparer.OrdinalIgnoreCase))
+            {
+                return false;
+            }
+
             images = cache.Items.Select(item => new ImageFile
             {
                 FileName = item.FileName,
@@ -517,6 +526,44 @@ public class FileSystemService : IDisposable
         }
     }
 
+    private List<string> BuildShortcutSignatures(string folderPath)
+    {
+        try
+        {
+            return Directory.GetFiles(folderPath, "*.lnk")
+                .OrderBy(path => path, StringComparer.OrdinalIgnoreCase)
+                .Select(shortcutPath =>
+                {
+                    var shortcutInfo = new FileInfo(shortcutPath);
+                    var shortcutSignature =
+                        $@"L|{shortcutPath}|{shortcutInfo.LastWriteTimeUtc.Ticks}|{shortcutInfo.Length}";
+
+                    var targetFolder = ResolveShortcutToFolder(shortcutPath);
+                    if (targetFolder != null)
+                    {
+                        var targetDirectory = new DirectoryInfo(targetFolder);
+                        return
+                            $@"F|{shortcutSignature}|{targetFolder}|{targetDirectory.LastWriteTimeUtc.Ticks}";
+                    }
+
+                    var targetFile = ResolveShortcutToFile(shortcutPath);
+                    if (targetFile != null)
+                    {
+                        var targetInfo = new FileInfo(targetFile);
+                        return
+                            $@"I|{shortcutSignature}|{targetFile}|{targetInfo.LastWriteTimeUtc.Ticks}|{targetInfo.Length}";
+                    }
+
+                    return $@"B|{shortcutSignature}";
+                })
+                .ToList();
+        }
+        catch
+        {
+            return new List<string>();
+        }
+    }
+
     private void TrySaveFolderIndexCache(string folderPath, List<ImageFile> images)
     {
         try
@@ -526,6 +573,7 @@ public class FileSystemService : IDisposable
                 Version = FolderIndexCacheVersion,
                 FolderPath = folderPath,
                 FolderLastWriteUtcTicks = Directory.GetLastWriteTimeUtc(folderPath).Ticks,
+                ShortcutSignatures = BuildShortcutSignatures(folderPath),
                 Items = images.Select(image => new CachedImageEntry
                 {
                     FileName = image.FileName,
@@ -741,8 +789,8 @@ public class FileSystemService : IDisposable
                 cancellationToken.ThrowIfCancellationRequested();
 
                 var isVideo = MediaTypeHelper.IsVideoFile(targetFile);
-                // Use the parent folder name (slot number) as a label
-                var parentFolderName = new DirectoryInfo(Path.GetDirectoryName(targetFile) ?? "").Name;
+                var slotName = Path.GetFileName(
+                    Path.GetDirectoryName(shortcut.FullName) ?? string.Empty);
                 images.Add(new ImageFile
                 {
                     FileName = Path.GetFileName(targetFile),
@@ -752,7 +800,8 @@ public class FileSystemService : IDisposable
                     IsVideo = isVideo,
                     ThumbnailGenerated = false,
                     IsFromShortcut = true,
-                    ShortcutName = parentFolderName
+                    ShortcutName = slotName,
+                    FavoriteShortcutFilePath = shortcut.FullName
                 });
 
                 _loggingService.LogTrace("Found shortcut to file: {TargetFile}", targetFile);
@@ -871,16 +920,25 @@ public class FileSystemService : IDisposable
 
         try
         {
+            var result = MediaFileOperationService.DeleteFilesToRecycleBin(files);
             foreach (var file in files)
             {
-                // TODO: Implement proper trash/recycle bin functionality
-                // For now, just delete the file
-                File.Delete(file);
-                _loggingService.LogUserAction("File deleted", file);
+                if (result.Failures.All(failure =>
+                    !string.Equals(failure.SourcePath, file, StringComparison.OrdinalIgnoreCase)))
+                {
+                    _loggingService.LogUserAction("File moved to recycle bin", file);
+                }
             }
 
             var duration = (DateTime.UtcNow - startTime).TotalMilliseconds;
             _loggingService.LogFileSystemOperation("DeleteFiles", "multiple", (long)duration);
+
+            if (result.Failures.Count > 0)
+            {
+                throw new IOException(
+                    $"Failed to move {result.Failures.Count} file(s) to recycle bin.");
+            }
+
             return Task.CompletedTask;
         }
         catch (Exception ex)

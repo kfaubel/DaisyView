@@ -10,6 +10,13 @@ namespace DaisyView.Models;
 /// </summary>
 public class AppSettings
 {
+    public const int CurrentSchemaVersion = 1;
+
+    /// <summary>
+    /// Settings schema version for migration and forward compatibility.
+    /// </summary>
+    public int SchemaVersion { get; set; } = CurrentSchemaVersion;
+
     /// <summary>
     /// The theme to use: "Light", "Dark", or "System"
     /// </summary>

@@ -9,6 +9,7 @@ using System.Windows;
 using System.Windows.Media;
 using DaisyView.Services;
 using DaisyView.Views;
+using Microsoft.Extensions.DependencyInjection;
 
 namespace DaisyView;
 
@@ -22,6 +23,18 @@ public partial class App : Application
     private LoggingService? _loggingService;
     private UpdateCheckService? _updateCheckService;
     private Stopwatch? _startupTimer;
+    private ServiceProvider? _serviceProvider;
+
+    public static IServiceProvider Services
+    {
+        get
+        {
+            if (Current is App app && app._serviceProvider != null)
+                return app._serviceProvider;
+
+            throw new InvalidOperationException("DaisyView services have not been initialized.");
+        }
+    }
 
     protected override void OnStartup(StartupEventArgs e)
     {
@@ -43,6 +56,13 @@ public partial class App : Application
             
             _loggingService = new LoggingService(_settingsService);
             LogStartupTime("LoggingService initialized");
+
+            var serviceCollection = new ServiceCollection();
+            serviceCollection.AddSingleton(_settingsService);
+            serviceCollection.AddSingleton(_loggingService);
+            serviceCollection.AddDaisyViewServices();
+            _serviceProvider = serviceCollection.BuildServiceProvider();
+            LogStartupTime("Dependency injection initialized");
 
             var appSettings = _settingsService.GetSettings();
             LogSystemInfo(e.Args);
@@ -93,6 +113,7 @@ public partial class App : Application
     {
         _loggingService?.LogInfo("=== DaisyView Application Shutting Down ===");
         _loggingService?.Dispose();
+        _serviceProvider?.Dispose();
         base.OnExit(e);
     }
 

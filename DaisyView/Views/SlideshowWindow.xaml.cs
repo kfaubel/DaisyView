@@ -10,6 +10,7 @@ using DaisyView.Constants;
 using DaisyView.Helpers;
 using DaisyView.Models;
 using DaisyView.Services;
+using DaisyView.ViewModels;
 using XamlAnimatedGif;
 
 namespace DaisyView.Views;
@@ -27,14 +28,12 @@ public enum SlideshowWindowMode
 /// </summary>
 public partial class SlideshowWindow : Window
 {
-    private List<ImageFile> _images = new();
-    private int _currentImageIndex;
+    private readonly SlideshowSession _session;
     private DispatcherTimer? _videoLoopTimer;
     private bool _mediaReadyForLooping = false;
     private DispatcherTimer? _cursorHideTimer;
     private FitsImageService? _fitsImageService;
     private bool _isCursorHidden = false;
-    private bool _audioEnabled = true;
     private Point _lastMousePosition = new();
     private Action<string>? _onAddToFavorites;
     private bool _isSkippingUnsupported = false;
@@ -50,10 +49,11 @@ public partial class SlideshowWindow : Window
         {
             InitializeComponent();
 
-            _images = images;
-            _currentImageIndex = Math.Max(0, activeImageIndex);
+            _session = new SlideshowSession(
+                images,
+                activeImageIndex,
+                audioEnabled);
             _fitsImageService = fitsImageService;
-            _audioEnabled = audioEnabled;
             _onAddToFavorites = onAddToFavorites;
             _windowMode = windowMode;
             ConfigureWindowMode();
@@ -206,10 +206,12 @@ public partial class SlideshowWindow : Window
         /// </summary>
         private void DisplayCurrentImage()
         {
-            if (_images.Count == 0)
+            if (_session.Images.Count == 0)
                 return;
 
-            var currentImage = _images[_currentImageIndex];
+            var currentImage = _session.CurrentImage;
+            if (currentImage == null)
+                return;
 
             if (!CanDisplayInSlideshow(currentImage))
             {
@@ -339,7 +341,7 @@ public partial class SlideshowWindow : Window
         /// </summary>
         private void UpdateFileNameDisplay(ImageFile currentImage)
         {
-            var position = $"[{_currentImageIndex + 1}/{_images.Count}] ";
+            var position = $"[{_session.CurrentIndex + 1}/{_session.Images.Count}] ";
             FileNameDisplay.Text = position + currentImage.DisplayName;
             FileNameDisplay.Foreground = currentImage.IsMarked
                 ? System.Windows.Media.Brushes.Red
@@ -403,7 +405,7 @@ public partial class SlideshowWindow : Window
                 // Set source - MediaElement will handle loading asynchronously
                 // The MediaOpened event will fire when the file is ready to play
                 VideoDisplay.Source = fileUri;
-                VideoDisplay.Volume = _audioEnabled ? 1.0 : 0.0;
+                VideoDisplay.Volume = _session.AudioEnabled ? 1.0 : 0.0;
                 return true;
             }
             catch
@@ -420,17 +422,19 @@ public partial class SlideshowWindow : Window
         if (_isSkippingUnsupported)
             return;
 
-        if (_images.Count <= 1)
+        if (_session.Images.Count <= 1)
             return;
 
         _isSkippingUnsupported = true;
         try
         {
-            var startIndex = _currentImageIndex;
+            var startIndex = _session.CurrentIndex;
             do
             {
-                _currentImageIndex = (_currentImageIndex + 1) % _images.Count;
-                var candidate = _images[_currentImageIndex];
+                _session.Next();
+                var candidate = _session.CurrentImage;
+                if (candidate == null)
+                    return;
 
                 if (CanDisplayInSlideshow(candidate))
                 {
@@ -438,7 +442,7 @@ public partial class SlideshowWindow : Window
                     return;
                 }
             }
-            while (_currentImageIndex != startIndex);
+            while (_session.CurrentIndex != startIndex);
         }
         finally
         {
@@ -460,10 +464,10 @@ public partial class SlideshowWindow : Window
     /// </summary>
     private void ShowNextImage()
     {
-        if (_images.Count == 0)
+        if (_session.Images.Count == 0)
             return;
 
-        _currentImageIndex = (_currentImageIndex + 1) % _images.Count;
+        _session.Next();
         DisplayCurrentImage();
     }
 
@@ -472,10 +476,10 @@ public partial class SlideshowWindow : Window
     /// </summary>
     private void ShowPreviousImage()
     {
-        if (_images.Count == 0)
+        if (_session.Images.Count == 0)
             return;
 
-        _currentImageIndex = (_currentImageIndex - 1 + _images.Count) % _images.Count;
+        _session.Previous();
         DisplayCurrentImage();
     }
 
@@ -484,12 +488,12 @@ public partial class SlideshowWindow : Window
     /// </summary>
     private void MarkCurrentImage()
     {
-        if (_images.Count > 0)
+        if (_session.Images.Count > 0)
         {
-            _images[_currentImageIndex].IsMarked = !_images[_currentImageIndex].IsMarked;
+            _session.MarkCurrent();
             DisplayCurrentImage(); // Refresh to update color
 
-            if (_images[_currentImageIndex].IsMarked)
+            if (_session.CurrentImage?.IsMarked == true)
             {
                 ShowFileNameTemporarily();
             }
@@ -511,8 +515,8 @@ public partial class SlideshowWindow : Window
     /// </summary>
     private void ToggleAudio()
     {
-        _audioEnabled = !_audioEnabled;
-        VideoDisplay.Volume = _audioEnabled ? 1.0 : 0.0;
+        _session.ToggleAudio();
+        VideoDisplay.Volume = _session.AudioEnabled ? 1.0 : 0.0;
     }
 
     /// <summary>
@@ -611,9 +615,7 @@ public partial class SlideshowWindow : Window
     /// </summary>
     public ImageFile? GetCurrentImage()
     {
-        if (_currentImageIndex >= 0 && _currentImageIndex < _images.Count)
-            return _images[_currentImageIndex];
-        return null;
+        return _session.CurrentImage;
     }
 
     /// <summary>
@@ -621,7 +623,7 @@ public partial class SlideshowWindow : Window
     /// </summary>
     public List<ImageFile> GetImages()
     {
-        return _images;
+        return _session.Images;
     }
 
     /// <summary>

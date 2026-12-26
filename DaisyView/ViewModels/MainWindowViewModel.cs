@@ -44,14 +44,13 @@ public class MainWindowViewModel : ViewModelBase, IDisposable
     private const int SessionFolderCacheCapacity = 10;
 
     private bool _disposed = false;
-    private readonly SettingsService _settingsService;
-    private readonly LoggingService _loggingService;
-    private readonly FileSystemService _fileSystemService;
-    private readonly ThumbnailService _thumbnailService;
-    private readonly FitsImageService _fitsImageService;
+    private SettingsService _settingsService = null!;
+    private LoggingService _loggingService = null!;
+    private FileSystemService _fileSystemService = null!;
+    private ThumbnailService _thumbnailService = null!;
+    private FitsImageService _fitsImageService = null!;
+    private readonly NavigationRequestCoordinator _navigationCoordinator = new();
     private bool _isNavigating = false;
-    private CancellationTokenSource? _folderLoadCancellationTokenSource;
-    private long _navigationGeneration;
 
     private ObservableCollection<TreeNode> _rootNodes = new();
     private TreeNode? _activeFolder;
@@ -71,17 +70,16 @@ public class MainWindowViewModel : ViewModelBase, IDisposable
     private double _treeViewWidth = 250;
     private string? _favoritesFolderPath;
     private string? _currentViewStateKey;
-    private readonly List<string> _navigationHistory = new();
+    private readonly NavigationHistory _navigationHistory = new(100);
     private bool _isSlideshowOpen;
     private Views.SlideshowWindow? _floatingViewerWindow;
-    private readonly DispatcherTimer _fileSystemRefreshTimer;
-    private readonly DispatcherTimer _settingsAutoSaveTimer;
+    private DispatcherTimer _fileSystemRefreshTimer = null!;
+    private DispatcherTimer _settingsAutoSaveTimer = null!;
     private string? _pendingFileSystemRefreshFolder;
     private bool _pendingMergedFileSystemRefresh;
     private string? _watchedSingleFolderPath;
-    private readonly Dictionary<string, List<ImageFile>> _sessionFolderCache = new(StringComparer.OrdinalIgnoreCase);
-    private readonly LinkedList<string> _sessionFolderCacheLru = new();
-    private readonly object _sessionFolderCacheLock = new();
+    private readonly FolderSnapshotCache _sessionFolderCache =
+        new(SessionFolderCacheCapacity);
     private readonly CancellationTokenSource _cacheWarmupCancellationTokenSource = new();
 
     // Commands
@@ -331,11 +329,46 @@ public class MainWindowViewModel : ViewModelBase, IDisposable
 
     public MainWindowViewModel()
     {
-        _settingsService = new SettingsService();
-        _loggingService = new LoggingService(_settingsService);
-        _fileSystemService = new FileSystemService(_loggingService);
-        _thumbnailService = new ThumbnailService(_loggingService);
-        _fitsImageService = new FitsImageService(_loggingService);
+        var settingsService = new SettingsService();
+        var loggingService = new LoggingService(settingsService);
+        var fileSystemService = new FileSystemService(loggingService);
+        var thumbnailService = new ThumbnailService(loggingService);
+        var fitsImageService = new FitsImageService(loggingService);
+        Initialize(
+            settingsService,
+            loggingService,
+            fileSystemService,
+            thumbnailService,
+            fitsImageService);
+    }
+
+    public MainWindowViewModel(
+        SettingsService settingsService,
+        LoggingService loggingService,
+        FileSystemService fileSystemService,
+        ThumbnailService thumbnailService,
+        FitsImageService fitsImageService)
+    {
+        Initialize(
+            settingsService,
+            loggingService,
+            fileSystemService,
+            thumbnailService,
+            fitsImageService);
+    }
+
+    private void Initialize(
+        SettingsService settingsService,
+        LoggingService loggingService,
+        FileSystemService fileSystemService,
+        ThumbnailService thumbnailService,
+        FitsImageService fitsImageService)
+    {
+        _settingsService = settingsService;
+        _loggingService = loggingService;
+        _fileSystemService = fileSystemService;
+        _thumbnailService = thumbnailService;
+        _fitsImageService = fitsImageService;
         _fileSystemRefreshTimer = new DispatcherTimer
         {
             Interval = TimeSpan.FromMilliseconds(300)
@@ -567,44 +600,12 @@ public class MainWindowViewModel : ViewModelBase, IDisposable
 
     private bool TryGetSessionFolderCache(string folderPath, out List<ImageFile> images)
     {
-        lock (_sessionFolderCacheLock)
-        {
-            if (!_sessionFolderCache.TryGetValue(folderPath, out var cachedImages))
-            {
-                images = new List<ImageFile>();
-                return false;
-            }
-
-            // Update LRU: move to front since it was just accessed
-            if (_sessionFolderCacheLru.Contains(folderPath))
-            {
-                _sessionFolderCacheLru.Remove(folderPath);
-            }
-            _sessionFolderCacheLru.AddFirst(folderPath);
-            images = cachedImages;
-            return true;
-        }
+        return _sessionFolderCache.TryGet(folderPath, out images);
     }
 
     private void StoreSessionFolderCache(string folderPath, List<ImageFile> images)
     {
-        lock (_sessionFolderCacheLock)
-        {
-            _sessionFolderCache[folderPath] = images;
-            _sessionFolderCacheLru.Remove(folderPath);
-            _sessionFolderCacheLru.AddFirst(folderPath);
-
-            while (_sessionFolderCacheLru.Count > SessionFolderCacheCapacity)
-            {
-                var evictedFolder = _sessionFolderCacheLru.Last?.Value;
-                if (string.IsNullOrWhiteSpace(evictedFolder))
-                    break;
-
-                _sessionFolderCacheLru.RemoveLast();
-                _sessionFolderCache.Remove(evictedFolder);
-                _loggingService.LogTrace("Evicted folder from session cache: {FolderPath}", evictedFolder);
-            }
-        }
+        _sessionFolderCache.Store(folderPath, images);
     }
 
     private async Task WarmFavoriteFolderCachesAsync(CancellationToken cancellationToken)
@@ -722,17 +723,13 @@ public class MainWindowViewModel : ViewModelBase, IDisposable
             return;
         }
 
-        _folderLoadCancellationTokenSource?.Cancel();
-        _folderLoadCancellationTokenSource?.Dispose();
-        _folderLoadCancellationTokenSource = new CancellationTokenSource();
-        var navigationGeneration = Interlocked.Increment(ref _navigationGeneration);
+        var navigationRequest = _navigationCoordinator.BeginRequest();
         _ = NavigateToFolderAsync(
             folderPath,
             sourceNode,
             addToHistory,
             forceRescan,
-            navigationGeneration,
-            _folderLoadCancellationTokenSource);
+            navigationRequest);
     }
 
     /// <summary>
@@ -740,7 +737,7 @@ public class MainWindowViewModel : ViewModelBase, IDisposable
     /// </summary>
     public void CancelFolderLoad()
     {
-        _folderLoadCancellationTokenSource?.Cancel();
+        _navigationCoordinator.CancelCurrent();
         _loggingService.LogTrace("Folder load cancellation requested");
     }
 
@@ -752,11 +749,8 @@ public class MainWindowViewModel : ViewModelBase, IDisposable
         if (folderPaths == null || folderPaths.Count == 0)
             return;
 
-        _folderLoadCancellationTokenSource?.Cancel();
-        _folderLoadCancellationTokenSource?.Dispose();
-        _folderLoadCancellationTokenSource = new CancellationTokenSource();
-        var navigationGeneration = Interlocked.Increment(ref _navigationGeneration);
-        _ = NavigateToFoldersAsync(folderPaths, navigationGeneration, _folderLoadCancellationTokenSource);
+        var navigationRequest = _navigationCoordinator.BeginRequest();
+        _ = NavigateToFoldersAsync(folderPaths, navigationRequest);
     }
 
     /// <summary>
@@ -767,8 +761,7 @@ public class MainWindowViewModel : ViewModelBase, IDisposable
         TreeNode? sourceNode,
         bool addToHistory,
         bool forceRescan,
-        long navigationGeneration,
-        CancellationTokenSource cancellationTokenSource)
+        NavigationRequest navigationRequest)
     {
         _loggingService.LogTrace("NavigateToFolderAsync START for: {Path}", folderPath);
         
@@ -793,8 +786,6 @@ public class MainWindowViewModel : ViewModelBase, IDisposable
             if (addToHistory && _currentFolderPath != null && !string.Equals(_currentFolderPath, folderPath, StringComparison.OrdinalIgnoreCase))
             {
                 _navigationHistory.Add(_currentFolderPath);
-                if (_navigationHistory.Count > 100)
-                    _navigationHistory.RemoveAt(0);
             }
 
             // Track Favorites folder path if we're navigating into/through one
@@ -849,7 +840,7 @@ public class MainWindowViewModel : ViewModelBase, IDisposable
             {
                 var progress = new Progress<(int current, int total, string status)>(p =>
                 {
-                    if (navigationGeneration == Volatile.Read(ref _navigationGeneration))
+                    if (_navigationCoordinator.IsCurrent(navigationRequest))
                     {
                         StatusMessage = p.status;
                     }
@@ -859,18 +850,16 @@ public class MainWindowViewModel : ViewModelBase, IDisposable
                     folderPath,
                     shouldForceRescan,
                     progress,
-                    cancellationTokenSource.Token);
-                if (navigationGeneration == Volatile.Read(ref _navigationGeneration)
-                    && !cancellationTokenSource.IsCancellationRequested)
+                    navigationRequest.CancellationToken);
+                if (_navigationCoordinator.IsCurrent(navigationRequest))
                 {
                     StoreSessionFolderCache(folderPath, images);
                 }
             }
 
-            if (navigationGeneration != Volatile.Read(ref _navigationGeneration)
-                || cancellationTokenSource.IsCancellationRequested)
+            if (!_navigationCoordinator.IsCurrent(navigationRequest))
             {
-                throw new OperationCanceledException(cancellationTokenSource.Token);
+                throw new OperationCanceledException(navigationRequest.CancellationToken);
             }
             
             _loggingService.LogInfo(
@@ -882,7 +871,7 @@ public class MainWindowViewModel : ViewModelBase, IDisposable
             StatusMessage = $"Found {images.Count} media file(s). Rendering tiles...";
             Images = new ObservableCollection<ImageFile>(images);
             _currentFolderPath = folderPath;
-            _currentViewStateKey = GetFolderViewStateKey(folderPath);
+            _currentViewStateKey = FolderSnapshotBuilder.CreateFolderStateKey(folderPath);
 
             _loggingService.LogInfo(
                 "Folder load milestone: images-bound for {FolderPath} in {ElapsedMs}ms",
@@ -934,9 +923,12 @@ public class MainWindowViewModel : ViewModelBase, IDisposable
                 RandomEnabled = true;
 
                 var currentFileNames = images.Select(i => i.FileName).ToList();
-                if (!HaveSameItems(randomOrder, currentFileNames, StringComparer.OrdinalIgnoreCase))
+                if (!RandomOrderService.HaveSameItems(
+                    randomOrder,
+                    currentFileNames,
+                    StringComparer.OrdinalIgnoreCase))
                 {
-                    randomOrder = CreateShuffledOrder(currentFileNames);
+                    randomOrder = RandomOrderService.CreateShuffledOrder(currentFileNames);
                     _settingsService.SaveRandomOrder(_currentViewStateKey, randomOrder);
                 }
 
@@ -1022,7 +1014,7 @@ public class MainWindowViewModel : ViewModelBase, IDisposable
         }
         finally
         {
-            if (navigationGeneration == Volatile.Read(ref _navigationGeneration))
+            if (_navigationCoordinator.IsCurrent(navigationRequest))
             {
                 _isNavigating = false;
             }
@@ -1034,8 +1026,7 @@ public class MainWindowViewModel : ViewModelBase, IDisposable
     /// </summary>
     private async Task NavigateToFoldersAsync(
         List<string> folderPaths,
-        long navigationGeneration,
-        CancellationTokenSource cancellationTokenSource)
+        NavigationRequest navigationRequest)
     {
         _loggingService.LogTrace("NavigateToFoldersAsync START for {Count} folders", folderPaths.Count);
 
@@ -1055,8 +1046,7 @@ public class MainWindowViewModel : ViewModelBase, IDisposable
                 null,
                 true,
                 false,
-                navigationGeneration,
-                cancellationTokenSource);
+                navigationRequest);
             return;
         }
 
@@ -1084,18 +1074,16 @@ public class MainWindowViewModel : ViewModelBase, IDisposable
                 }
 
                 var loadedImages = await _fileSystemService.GetImageFilesAsync(path);
-                if (navigationGeneration == Volatile.Read(ref _navigationGeneration)
-                    && !cancellationTokenSource.IsCancellationRequested)
+                if (_navigationCoordinator.IsCurrent(navigationRequest))
                 {
                     StoreSessionFolderCache(path, loadedImages);
                 }
                 return loadedImages;
             }).ToList();
             var folderResults = await Task.WhenAll(imageTasks);
-            if (navigationGeneration != Volatile.Read(ref _navigationGeneration)
-                || cancellationTokenSource.IsCancellationRequested)
+            if (!_navigationCoordinator.IsCurrent(navigationRequest))
             {
-                throw new OperationCanceledException(cancellationTokenSource.Token);
+                throw new OperationCanceledException(navigationRequest.CancellationToken);
             }
 
             var totalLoadedImages = folderResults.Sum(images => images.Count);
@@ -1105,12 +1093,10 @@ public class MainWindowViewModel : ViewModelBase, IDisposable
                 validFolders.Count,
                 totalLoadedImages);
 
-            var mergedImages = folderResults
-                .SelectMany(images => images)
-                .GroupBy(image => image.FilePath, StringComparer.OrdinalIgnoreCase)
-                .Select(group => group.First())
-                .OrderBy(image => image.DisplayName, StringComparer.OrdinalIgnoreCase)
-                .ToList();
+            var mergedSnapshot = FolderSnapshotBuilder.CreateMergedSnapshot(
+                validFolders,
+                folderResults);
+            var mergedImages = mergedSnapshot.Images;
 
             _loggingService.LogInfo(
                 "Merged folder load milestone: merge-complete in {ElapsedMs}ms ({MergedCount} unique media files)",
@@ -1120,7 +1106,7 @@ public class MainWindowViewModel : ViewModelBase, IDisposable
             Images = new ObservableCollection<ImageFile>(mergedImages);
             _currentFolderPath = null;
             _selectedFolderPaths = validFolders;
-            _currentViewStateKey = GetMergedViewStateKey(validFolders);
+            _currentViewStateKey = mergedSnapshot.ViewStateKey;
             IsMergedFolderView = true;
             ActiveFolder = null;
             IsFavorite = false;
@@ -1131,9 +1117,12 @@ public class MainWindowViewModel : ViewModelBase, IDisposable
                 RandomEnabled = true;
 
                 var currentPaths = mergedImages.Select(i => i.FilePath).ToList();
-                if (!HaveSameItems(mergedRandomOrder, currentPaths, StringComparer.OrdinalIgnoreCase))
+                if (!RandomOrderService.HaveSameItems(
+                    mergedRandomOrder,
+                    currentPaths,
+                    StringComparer.OrdinalIgnoreCase))
                 {
-                    mergedRandomOrder = CreateShuffledOrder(currentPaths);
+                    mergedRandomOrder = RandomOrderService.CreateShuffledOrder(currentPaths);
                     _settingsService.SaveRandomOrder(_currentViewStateKey, mergedRandomOrder);
                 }
 
@@ -1190,7 +1179,7 @@ public class MainWindowViewModel : ViewModelBase, IDisposable
         }
         finally
         {
-            if (navigationGeneration == Volatile.Read(ref _navigationGeneration))
+            if (_navigationCoordinator.IsCurrent(navigationRequest))
             {
                 _isNavigating = false;
             }
@@ -1389,11 +1378,12 @@ public class MainWindowViewModel : ViewModelBase, IDisposable
                 _loggingService.LogTrace("Starting random shuffle with {Count} images", fileNames.Count);
                 _loggingService.LogTrace("Before shuffle (first 5): {Order}", string.Join(", ", fileNames.Take(5)));
 
-                var randomOrder = CreateShuffledOrder(fileNames);
+                var randomOrder = RandomOrderService.CreateShuffledOrder(fileNames);
 
                 _loggingService.LogTrace("After shuffle (first 5): {Order}", string.Join(", ", randomOrder.Take(5)));
                 _loggingService.LogTrace("Full random order: {RandomOrder}", string.Join(", ", randomOrder));
-                var viewStateKey = _currentViewStateKey ?? GetFolderViewStateKey(ActiveFolder.FullPath);
+                var viewStateKey = _currentViewStateKey
+                    ?? FolderSnapshotBuilder.CreateFolderStateKey(ActiveFolder.FullPath);
                 _settingsService.SaveRandomOrder(viewStateKey, randomOrder);
                 _loggingService.LogTrace("Calling ReorderImagesRandomly with {Count} items", randomOrder.Count);
                 ReorderImagesRandomly(randomOrder);
@@ -1408,11 +1398,18 @@ public class MainWindowViewModel : ViewModelBase, IDisposable
             {
                 // Clear random order
                 _loggingService.LogTrace("Disabling random order");
-                var viewStateKey = _currentViewStateKey ?? GetFolderViewStateKey(ActiveFolder.FullPath);
+                var viewStateKey = _currentViewStateKey
+                    ?? FolderSnapshotBuilder.CreateFolderStateKey(ActiveFolder.FullPath);
                 _settingsService.ClearRandomOrder(viewStateKey);
 
                 // Reload images in normal order
-                var images = _fileSystemService.GetImageFiles(ActiveFolder.FullPath);
+                var reloadFolderPath = RandomOrderService.GetNormalReloadPath(
+                    _currentFolderPath,
+                    ActiveFolder.FullPath);
+                if (string.IsNullOrWhiteSpace(reloadFolderPath))
+                    return;
+
+                var images = _fileSystemService.GetImageFiles(reloadFolderPath);
                 _loggingService.LogTrace("Reloaded {Count} images in alphabetical order: {Images}", images.Count, string.Join(", ", images.Select(i => i.FileName)));
                 Images = new ObservableCollection<ImageFile>(images);
                 
@@ -1443,7 +1440,7 @@ public class MainWindowViewModel : ViewModelBase, IDisposable
             if (RandomEnabled)
             {
                 var pathOrder = Images.Select(i => i.FilePath).ToList();
-                pathOrder = CreateShuffledOrder(pathOrder);
+                pathOrder = RandomOrderService.CreateShuffledOrder(pathOrder);
 
                 if (!string.IsNullOrWhiteSpace(_currentViewStateKey))
                 {
@@ -1491,58 +1488,6 @@ public class MainWindowViewModel : ViewModelBase, IDisposable
         }
     }
 
-    private static string GetFolderViewStateKey(string folderPath)
-    {
-        return $"folder::{folderPath}";
-    }
-
-    private static string GetMergedViewStateKey(IEnumerable<string> folderPaths)
-    {
-        var normalized = folderPaths
-            .Where(path => !string.IsNullOrWhiteSpace(path))
-            .Distinct(StringComparer.OrdinalIgnoreCase)
-            .OrderBy(path => path, StringComparer.OrdinalIgnoreCase);
-
-        return "merged::" + string.Join("|", normalized);
-    }
-
-    private static List<string> CreateShuffledOrder(List<string> orderedValues)
-    {
-        var shuffled = orderedValues.ToList();
-        for (int i = shuffled.Count - 1; i > 0; i--)
-        {
-            int randomIndex = Random.Shared.Next(i + 1);
-            var temp = shuffled[i];
-            shuffled[i] = shuffled[randomIndex];
-            shuffled[randomIndex] = temp;
-        }
-
-        return shuffled;
-    }
-
-    private static bool HaveSameItems(List<string> first, List<string> second, StringComparer comparer)
-    {
-        if (first.Count != second.Count)
-            return false;
-
-        var counts = new Dictionary<string, int>(comparer);
-        foreach (var value in first)
-        {
-            counts.TryGetValue(value, out var currentCount);
-            counts[value] = currentCount + 1;
-        }
-
-        foreach (var value in second)
-        {
-            if (!counts.TryGetValue(value, out var currentCount) || currentCount == 0)
-                return false;
-
-            counts[value] = currentCount - 1;
-        }
-
-        return counts.Values.All(count => count == 0);
-    }
-
     private async Task LogFolderUiSettleAsync(string folderPath, int mediaCount, Stopwatch navigationStopwatch)
     {
         var dispatcher = System.Windows.Application.Current?.Dispatcher;
@@ -1588,63 +1533,11 @@ public class MainWindowViewModel : ViewModelBase, IDisposable
     /// </summary>
     private void ReorderImagesRandomly(List<string> fileNameOrder)
     {
-        _loggingService.LogTrace("ReorderImagesRandomly called with {Count} items", fileNameOrder.Count);
-        _loggingService.LogTrace("Original order: {Order}", string.Join(", ", Images.Select(i => i.FileName)));
-        _loggingService.LogTrace("Target order: {Order}", string.Join(", ", fileNameOrder));
-
-        // Create a mapping of filename to image for fast lookup
-        var imageMap = Images.ToDictionary(i => i.FileName);
-        _loggingService.LogTrace("Created imageMap with {Count} items", imageMap.Count);
-        
-        // Create new collection in the specified order
-        var reorderedImages = new ObservableCollection<ImageFile>();
-        foreach (var fileName in fileNameOrder)
-        {
-            if (imageMap.TryGetValue(fileName, out var image))
-            {
-                reorderedImages.Add(image);
-                _loggingService.LogTrace("Added {FileName} to reordered collection", fileName);
-            }
-            else
-            {
-                _loggingService.LogWarning("Image not found for fileName: {FileName}", fileName);
-            }
-        }
-
-        // Add any images not in the order (shouldn't happen but safety check)
-        var missingCount = 0;
-        foreach (var image in Images)
-        {
-            if (!reorderedImages.Contains(image))
-            {
-                _loggingService.LogWarning("Image not in reordered list, adding: {FileName}", image.FileName);
-                reorderedImages.Add(image);
-                missingCount++;
-            }
-        }
-        if (missingCount > 0)
-        {
-            _loggingService.LogWarning("Had to add {MissingCount} missing images to reordered collection", missingCount);
-        }
-
-        _loggingService.LogTrace("Reordered images collection: {Order}", string.Join(", ", reorderedImages.Select(i => i.FileName)));
-        _loggingService.LogTrace("Final reordered images count: {Count}", reorderedImages.Count);
-
-        // Replace the entire collection to trigger UI refresh
-        _loggingService.LogTrace("Replacing Images collection with reordered collection");
-        Images = reorderedImages;
-        _loggingService.LogTrace("Images collection replaced, new count: {Count}, new order: {Order}", Images.Count, string.Join(", ", Images.Select(i => i.FileName)));
-        
-        // Update active to first image
-        if (Images.Count > 0)
-        {
-            foreach (var img in Images)
-                img.IsActive = false;
-            
-            Images[0].IsActive = true;
-            ActiveImage = Images[0];
-            _loggingService.LogTrace("Set first image as active: {FileName}", Images[0].FileName);
-        }
+        var reorderedImages = RandomOrderService.ReorderByFileName(
+            Images,
+            fileNameOrder);
+        Images = new ObservableCollection<ImageFile>(reorderedImages);
+        ActiveImage = MediaSelectionState.SetActiveOrFirst(Images);
     }
 
     /// <summary>
@@ -1652,37 +1545,11 @@ public class MainWindowViewModel : ViewModelBase, IDisposable
     /// </summary>
     private void ReorderImagesByPath(List<string> filePathOrder)
     {
-        var imageMap = Images.ToDictionary(i => i.FilePath, StringComparer.OrdinalIgnoreCase);
-        var reorderedImages = new ObservableCollection<ImageFile>();
-
-        foreach (var filePath in filePathOrder)
-        {
-            if (imageMap.TryGetValue(filePath, out var image))
-            {
-                reorderedImages.Add(image);
-            }
-        }
-
-        foreach (var image in Images)
-        {
-            if (!reorderedImages.Contains(image))
-            {
-                reorderedImages.Add(image);
-            }
-        }
-
-        Images = reorderedImages;
-
-        if (Images.Count > 0)
-        {
-            foreach (var img in Images)
-            {
-                img.IsActive = false;
-            }
-
-            Images[0].IsActive = true;
-            ActiveImage = Images[0];
-        }
+        var reorderedImages = RandomOrderService.ReorderByFilePath(
+            Images,
+            filePathOrder);
+        Images = new ObservableCollection<ImageFile>(reorderedImages);
+        ActiveImage = MediaSelectionState.SetActiveOrFirst(Images);
     }
 
     /// <summary>
@@ -1692,7 +1559,7 @@ public class MainWindowViewModel : ViewModelBase, IDisposable
     {
         if (image != null)
         {
-            image.IsMarked = !image.IsMarked;
+            MediaSelectionState.ToggleMarked(image);
             _loggingService.LogUserAction("Toggle image mark", $"File: {image.FileName}, Marked: {image.IsMarked}");
         }
     }
@@ -1713,10 +1580,7 @@ public class MainWindowViewModel : ViewModelBase, IDisposable
     /// </summary>
     public void SelectAll()
     {
-        foreach (var image in Images)
-        {
-            image.IsMarked = true;
-        }
+        MediaSelectionState.SelectAll(Images);
         _loggingService.LogUserAction("Select all images", $"Marked {Images.Count} images");
     }
 
@@ -1725,10 +1589,7 @@ public class MainWindowViewModel : ViewModelBase, IDisposable
     /// </summary>
     public void InvertSelection()
     {
-        foreach (var image in Images)
-        {
-            image.IsMarked = !image.IsMarked;
-        }
+        MediaSelectionState.InvertSelection(Images);
         _loggingService.LogUserAction("Invert selection", $"Toggled {Images.Count} images");
     }
 
@@ -2115,11 +1976,9 @@ public class MainWindowViewModel : ViewModelBase, IDisposable
     /// </summary>
     public void NavigateBack()
     {
-        if (_navigationHistory.Count > 0)
+        if (_navigationHistory.TryPop(out var lastPath)
+            && !string.IsNullOrWhiteSpace(lastPath))
         {
-            var lastPath = _navigationHistory[^1];
-            _navigationHistory.RemoveAt(_navigationHistory.Count - 1);
-            
             _loggingService.LogUserAction("Navigate back", lastPath);
             NavigateToFolder(lastPath, addToHistory: false);
         }
@@ -2136,32 +1995,16 @@ public class MainWindowViewModel : ViewModelBase, IDisposable
             return;
         }
 
-        // Slot folder names in defined order
-        var slots = new[] { "1", "2", "3", "4", "5", "6", "7", "8", "9", "0" };
-        var subfolders = slots
-            .Select(s => Path.Combine(_favoritesFolderPath, s))
-            .Where(Directory.Exists)
-            .ToList();
+        var targetPath = FavoriteFolderNavigator.GetNextFolder(
+            _favoritesFolderPath,
+            _currentFolderPath);
 
-        if (subfolders.Count == 0)
+        if (string.Equals(targetPath, _favoritesFolderPath, StringComparison.OrdinalIgnoreCase))
         {
             _loggingService.LogTrace("JumpToNextFavoriteFolder: No slot subfolders found, jumping to Favorites root");
             NavigateToFolder(_favoritesFolderPath);
             return;
         }
-
-        // Find current position if we are already in or under a slot subfolder
-        var currentIndex = subfolders.FindIndex(f => 
-            string.Equals(f, _currentFolderPath, StringComparison.OrdinalIgnoreCase) ||
-            (_currentFolderPath ?? "").StartsWith(f + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase));
-        
-        int nextIndex = 0;
-        if (currentIndex != -1)
-        {
-            nextIndex = (currentIndex + 1) % subfolders.Count;
-        }
-        
-        var targetPath = subfolders[nextIndex];
         _loggingService.LogUserAction("Jump to favorite subfolder", targetPath);
         NavigateToFolder(targetPath);
     }
@@ -2230,7 +2073,7 @@ public class MainWindowViewModel : ViewModelBase, IDisposable
         if (disposing)
         {
             _fileSystemRefreshTimer.Stop();
-            _folderLoadCancellationTokenSource?.Cancel();
+            _navigationCoordinator.CancelCurrent();
             _settingsAutoSaveTimer.Stop();
             _cacheWarmupCancellationTokenSource.Cancel();
 
@@ -2258,6 +2101,7 @@ public class MainWindowViewModel : ViewModelBase, IDisposable
             _fileSystemService.Dispose();
             _thumbnailService.Dispose();
             _cacheWarmupCancellationTokenSource.Dispose();
+            _navigationCoordinator.Dispose();
             
             // Unsubscribe from image property changes
             if (_images != null)

@@ -13,6 +13,7 @@ using DaisyView.Models;
 using Forms = System.Windows.Forms;
 using DaisyView.Services;
 using DaisyView.ViewModels;
+using Microsoft.Extensions.DependencyInjection;
 
 namespace DaisyView.Views;
 
@@ -42,7 +43,7 @@ public partial class MainWindow : Window
     {
         InitializeComponent();
         
-        _viewModel = new MainWindowViewModel();
+        _viewModel = App.Services.GetRequiredService<MainWindowViewModel>();
         DataContext = _viewModel;
 
         // Restore window size and position from settings
@@ -401,16 +402,17 @@ public partial class MainWindow : Window
 
         var tileWidth = Math.Max(1, _viewModel.ThumbnailSizePixels + 16);
         var tileHeight = Math.Max(1, _viewModel.ThumbnailHeightPixels + 16);
-        var panelWidth = Math.Max(tileWidth, ThumbnailPanel.ActualWidth);
-        var itemsPerRow = Math.Max(1, (int)(panelWidth / tileWidth));
-
-        var firstVisibleRow = Math.Max(0, (int)(ThumbnailScrollViewer.VerticalOffset / tileHeight));
-        var visibleRowCount = Math.Max(1, (int)Math.Ceiling(ThumbnailScrollViewer.ViewportHeight / tileHeight));
-        const int prefetchRows = 2;
-
-        var startIndex = firstVisibleRow * itemsPerRow;
-        var endIndex = ((firstVisibleRow + visibleRowCount + prefetchRows) * itemsPerRow) - 1;
-        _viewModel.PrioritizeVisibleThumbnails(startIndex, endIndex);
+        var range = ThumbnailViewportCalculator.CalculateRange(
+            tileWidth,
+            tileHeight,
+            ThumbnailPanel.ActualWidth,
+            ThumbnailScrollViewer.VerticalOffset,
+            ThumbnailScrollViewer.ViewportHeight,
+            _viewModel.Images.Count,
+            prefetchRows: 2);
+        _viewModel.PrioritizeVisibleThumbnails(
+            range.StartIndex,
+            range.EndIndex);
     }
 
     /// <summary>
@@ -1463,60 +1465,48 @@ public partial class MainWindow : Window
             var cutFileSet = new HashSet<string>(cutFiles, StringComparer.OrdinalIgnoreCase);
 
             var destFolder = _viewModel.ActiveFolder.FullPath;
-            int processedCount = 0;
+            var cutFilePaths = files
+                .Where(path => cutFileSet.Contains(path))
+                .ToList();
+            var copyFilePaths = files
+                .Where(path => !cutFileSet.Contains(path))
+                .ToList();
 
-            foreach (var filePath in files)
+            var copyResult = MediaFileOperationService.CopyFilesToFolder(
+                copyFilePaths,
+                destFolder);
+            var moveResult = MediaFileOperationService.MoveFilesToFolder(
+                cutFilePaths,
+                destFolder);
+            var processedCount = copyResult.ProcessedCount + moveResult.ProcessedCount;
+            var failures = copyResult.Failures
+                .Concat(moveResult.Failures)
+                .ToList();
+
+            if (failures.Count > 0)
             {
-                try
+                var firstFailure = failures[0];
+                _viewModel.StatusMessage =
+                    $"Error processing {Path.GetFileName(firstFailure.SourcePath)}: {firstFailure.Message}";
+                if (isCutOperation)
                 {
-                    if (File.Exists(filePath))
-                    {
-                        var fileName = Path.GetFileName(filePath);
-                        var destPath = Path.Combine(destFolder, fileName);
-                        
-                        // Handle duplicate filenames
-                        if (File.Exists(destPath) && !string.Equals(filePath, destPath, StringComparison.OrdinalIgnoreCase))
-                        {
-                            var nameWithoutExt = Path.GetFileNameWithoutExtension(filePath);
-                            var ext = Path.GetExtension(filePath);
-                            int count = 1;
-                            while (File.Exists(destPath))
-                            {
-                                destPath = Path.Combine(destFolder, $"{nameWithoutExt}_{count}{ext}");
-                                count++;
-                            }
-                        }
-
-                        // If this file was cut, move it; otherwise copy it
-                        if (cutFileSet.Contains(filePath))
-                        {
-                            // Skip if source and dest are the same
-                            if (!string.Equals(filePath, destPath, StringComparison.OrdinalIgnoreCase))
-                            {
-                                File.Move(filePath, destPath, overwrite: true);
-                            }
-                        }
-                        else
-                        {
-                            File.Copy(filePath, destPath, overwrite: true);
-                        }
-                        processedCount++;
-                    }
-                }
-                catch (Exception ex)
-                {
-                    _viewModel.StatusMessage = $"Error processing {Path.GetFileName(filePath)}: {ex.Message}";
+                    var failedCutPaths = failures
+                        .Select(failure => failure.SourcePath)
+                        .Where(path => cutFileSet.Contains(path))
+                        .ToHashSet(StringComparer.OrdinalIgnoreCase);
+                    _viewModel.CutFiles.RemoveAll(path =>
+                        !failedCutPaths.Contains(path));
                 }
             }
 
             // Clear the cut files list and clipboard after successful move
-            if (isCutOperation)
+            if (isCutOperation && failures.Count == 0)
             {
                 _viewModel.CutFiles.Clear();
                 System.Windows.Clipboard.Clear();
                 _viewModel.StatusMessage = $"Moved {processedCount} image(s).";
             }
-            else
+            else if (!isCutOperation && failures.Count == 0)
             {
                 _viewModel.StatusMessage = $"Pasted {processedCount} image(s).";
             }
@@ -1572,19 +1562,21 @@ public partial class MainWindow : Window
         {
             try
             {
-                foreach (var filePath in markedFiles)
-                {
-                    if (File.Exists(filePath))
-                    {
-                        // Send to recycle bin using Windows Shell
-                        Microsoft.VisualBasic.FileIO.FileSystem.DeleteFile(filePath, 
-                            Microsoft.VisualBasic.FileIO.UIOption.OnlyErrorDialogs,
-                            Microsoft.VisualBasic.FileIO.RecycleOption.SendToRecycleBin);
-                    }
-                }
+                var deleteResult = MediaFileOperationService.DeleteFilesToRecycleBin(
+                    markedFiles);
 
                 var deletedMessage = shortcutFilesCount > 0 ? $" ({shortcutFilesCount} linked file(s) skipped)" : "";
-                _viewModel.StatusMessage = $"Moved {markedFiles.Count} image(s) to recycle bin.{deletedMessage}";
+                if (deleteResult.Failures.Count > 0)
+                {
+                    var firstFailure = deleteResult.Failures[0];
+                    _viewModel.StatusMessage =
+                        $"Error deleting {Path.GetFileName(firstFailure.SourcePath)}: {firstFailure.Message}";
+                }
+                else
+                {
+                    _viewModel.StatusMessage =
+                        $"Moved {deleteResult.ProcessedCount} image(s) to recycle bin.{deletedMessage}";
+                }
                 _viewModel.NavigateToFolder(_viewModel.ActiveFolder?.FullPath);
             }
             catch (Exception ex)
@@ -1631,39 +1623,25 @@ public partial class MainWindow : Window
             return;
 
         var destinationFolder = dialog.SelectedPath;
-        int movedCount = 0;
 
         try
         {
-            foreach (var filePath in markedFiles)
-            {
-                if (!File.Exists(filePath))
-                    continue;
-
-                var fileName = Path.GetFileName(filePath);
-                var destPath = Path.Combine(destinationFolder, fileName);
-
-                if (File.Exists(destPath) && !string.Equals(filePath, destPath, StringComparison.OrdinalIgnoreCase))
-                {
-                    var nameWithoutExt = Path.GetFileNameWithoutExtension(filePath);
-                    var ext = Path.GetExtension(filePath);
-                    int count = 1;
-                    while (File.Exists(destPath))
-                    {
-                        destPath = Path.Combine(destinationFolder, $"{nameWithoutExt}_{count}{ext}");
-                        count++;
-                    }
-                }
-
-                if (string.Equals(filePath, destPath, StringComparison.OrdinalIgnoreCase))
-                    continue;
-
-                File.Move(filePath, destPath, overwrite: true);
-                movedCount++;
-            }
+            var moveResult = MediaFileOperationService.MoveFilesToFolder(
+                markedFiles,
+                destinationFolder);
 
             var skippedMessage = shortcutFilesCount > 0 ? $" ({shortcutFilesCount} linked file(s) skipped)" : "";
-            _viewModel.StatusMessage = $"Moved {movedCount} marked image(s).{skippedMessage}";
+            if (moveResult.Failures.Count > 0)
+            {
+                var firstFailure = moveResult.Failures[0];
+                _viewModel.StatusMessage =
+                    $"Error moving {Path.GetFileName(firstFailure.SourcePath)}: {firstFailure.Message}";
+            }
+            else
+            {
+                _viewModel.StatusMessage =
+                    $"Moved {moveResult.ProcessedCount} marked image(s).{skippedMessage}";
+            }
             _viewModel.NavigateToFolder(_viewModel.ActiveFolder?.FullPath);
         }
         catch (Exception ex)
