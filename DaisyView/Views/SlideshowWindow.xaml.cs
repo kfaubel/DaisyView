@@ -1,5 +1,7 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
+using System.Text.Json;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
@@ -11,6 +13,7 @@ using DaisyView.Helpers;
 using DaisyView.Models;
 using DaisyView.Services;
 using DaisyView.ViewModels;
+using Microsoft.Web.WebView2.Core;
 using XamlAnimatedGif;
 
 namespace DaisyView.Views;
@@ -33,11 +36,40 @@ public partial class SlideshowWindow : Window
     private bool _mediaReadyForLooping = false;
     private DispatcherTimer? _cursorHideTimer;
     private FitsImageService? _fitsImageService;
+    private LoggingService? _loggingService;
     private bool _isCursorHidden = false;
     private Point _lastMousePosition = new();
     private Action<string>? _onAddToFavorites;
+    private Action<bool>? _onAudioChanged;
     private bool _isSkippingUnsupported = false;
     private readonly SlideshowWindowMode _windowMode;
+    private readonly TaskCompletionSource<bool> _windowLoadedTcs =
+        new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private bool _webMInitialized;
+    private bool _webMInitFailed;
+    private bool _isWebMActive;
+    private bool _isClosing;
+    private int _webMLoadGeneration;
+    private CoreWebView2Environment? _webMEnvironment;
+    private readonly Dictionary<string, string> _webMMediaPaths = new(StringComparer.OrdinalIgnoreCase);
+    private Task<bool>? _webMInitTask;
+
+    private sealed class WebMessagePayload
+    {
+        public string? Type { get; set; }
+        public string? Key { get; set; }
+        public string? Code { get; set; }
+        public bool CtrlKey { get; set; }
+        public bool ShiftKey { get; set; }
+        public bool AltKey { get; set; }
+        public int Button { get; set; }
+        public double DeltaY { get; set; }
+        public double X { get; set; }
+        public double Y { get; set; }
+        public int LoadId { get; set; }
+        public string? Src { get; set; }
+        public string? Message { get; set; }
+    }
 
         public SlideshowWindow(
             List<ImageFile> images,
@@ -45,7 +77,9 @@ public partial class SlideshowWindow : Window
             bool audioEnabled = true,
             FitsImageService? fitsImageService = null,
             Action<string>? onAddToFavorites = null,
-            SlideshowWindowMode windowMode = SlideshowWindowMode.Fullscreen)
+            SlideshowWindowMode windowMode = SlideshowWindowMode.Fullscreen,
+            LoggingService? loggingService = null,
+            Action<bool>? onAudioChanged = null)
         {
             InitializeComponent();
 
@@ -54,7 +88,9 @@ public partial class SlideshowWindow : Window
                 activeImageIndex,
                 audioEnabled);
             _fitsImageService = fitsImageService;
+            _loggingService = loggingService;
             _onAddToFavorites = onAddToFavorites;
+            _onAudioChanged = onAudioChanged;
             _windowMode = windowMode;
             ConfigureWindowMode();
             // Setup video looping timer
@@ -70,6 +106,7 @@ public partial class SlideshowWindow : Window
             // Ensure cursor is visible initially
             Mouse.OverrideCursor = null;
             _isCursorHidden = false;
+            UpdateAudioStatusDisplay();
             SetFileNamePanelVisible(true, immediate: true);
 
             // Wire up MediaElement error handling
@@ -84,12 +121,24 @@ public partial class SlideshowWindow : Window
             MouseDown += SlideshowWindow_MouseDown;
             MouseWheel += SlideshowWindow_MouseWheel;
             MouseMove += SlideshowWindow_MouseMove;
+            Loaded += (s, e) => _windowLoadedTcs.TrySetResult(true);
             ContentRendered += (s, e) => Focus();
             Closed += (s, e) => 
             {
+                _isClosing = true;
+                _windowLoadedTcs.TrySetResult(false);
+                _webMLoadGeneration++;
                 _videoLoopTimer?.Stop();
                 StopGifDisplay();
+                StopWebMDisplay();
                 _cursorHideTimer?.Stop();
+                if (_webMInitialized && WebMDisplay.CoreWebView2 != null)
+                {
+                    WebMDisplay.CoreWebView2.WebMessageReceived -= WebMDisplay_WebMessageReceived;
+                    WebMDisplay.CoreWebView2.WebResourceRequested -= WebMDisplay_WebResourceRequested;
+                }
+                _webMMediaPaths.Clear();
+                WebMDisplay.Dispose();
                 // Restore cursor visibility when closing slideshow
                 Mouse.OverrideCursor = null;
                 SetFileNamePanelVisible(true, immediate: true);
@@ -221,9 +270,19 @@ public partial class SlideshowWindow : Window
             
             try
             {
+                _loggingService?.LogInfo(
+                    "Displaying slideshow item {Index}/{Count}: {Path}",
+                    _session.CurrentIndex + 1,
+                    _session.Images.Count,
+                    currentImage.FilePath);
+
                 if (MediaTypeHelper.IsGif(currentImage.FilePath))
                 {
                     HandleGifDisplay(currentImage);
+                }
+                else if (MediaTypeHelper.IsWebM(currentImage.FilePath))
+                {
+                    HandleWebMDisplay(currentImage);
                 }
                 else if (ShouldPlayAsVideo(currentImage))
                 {
@@ -264,7 +323,9 @@ public partial class SlideshowWindow : Window
                 return true;
 
             if (image.IsVideo)
-                return MediaTypeHelper.IsMp4(image.FilePath) || MediaTypeHelper.IsMpeg(image.FilePath);
+                return MediaTypeHelper.IsMp4(image.FilePath)
+                    || MediaTypeHelper.IsMpeg(image.FilePath)
+                    || MediaTypeHelper.IsWebM(image.FilePath);
 
             return true;
         }
@@ -286,6 +347,7 @@ public partial class SlideshowWindow : Window
             _mediaReadyForLooping = false;
             VideoDisplay.Stop();
             VideoDisplay.Source = null;
+            StopWebMDisplay();
 
             var fullPath = System.IO.Path.GetFullPath(currentImage.FilePath);
             if (!System.IO.File.Exists(fullPath))
@@ -311,6 +373,7 @@ public partial class SlideshowWindow : Window
             VideoDisplay.Stop();
             VideoDisplay.Source = null;
             StopGifDisplay();
+            StopWebMDisplay();
 
             System.Windows.Media.Imaging.BitmapSource? imageSource = null;
 
@@ -358,12 +421,373 @@ public partial class SlideshowWindow : Window
             VideoDisplay.Stop();
             VideoDisplay.Source = null;
             StopGifDisplay();
+            StopWebMDisplay();
             VideoDisplay.Visibility = Visibility.Collapsed;
             VideoNotSupportedOverlay.Visibility = Visibility.Collapsed;
             ImageDisplay.Visibility = Visibility.Visible;
             ImageDisplay.Source = null;
             FileNameDisplay.Text = $"Error loading: {currentImage.DisplayName} - {ex.Message}";
             FileNameDisplay.Foreground = System.Windows.Media.Brushes.Yellow;
+        }
+
+        /// <summary>
+        /// Displays a WebM video using WebView2 (HTML5 video).
+        /// On error, logs the failure, shows a black screen, and waits for manual navigation.
+        /// </summary>
+        private void HandleWebMDisplay(ImageFile currentImage)
+        {
+            _videoLoopTimer?.Stop();
+            _mediaReadyForLooping = false;
+            VideoDisplay.Stop();
+            VideoDisplay.Source = null;
+            StopGifDisplay();
+
+            VideoDisplay.Visibility = Visibility.Collapsed;
+            VideoNotSupportedOverlay.Visibility = Visibility.Collapsed;
+            ImageDisplay.Visibility = Visibility.Collapsed;
+            ImageDisplay.Source = null;
+
+            var loadId = ++_webMLoadGeneration;
+            _ = LoadWebMAsync(currentImage, loadId);
+        }
+
+        private async Task LoadWebMAsync(ImageFile currentImage, int loadId)
+        {
+            try
+            {
+                if (!File.Exists(currentImage.FilePath))
+                {
+                    ShowBlackScreenForWebMError(currentImage, loadId, "WebM file does not exist");
+                    return;
+                }
+
+                var fileInfo = new FileInfo(currentImage.FilePath);
+                if (fileInfo.Length == 0)
+                {
+                    ShowBlackScreenForWebMError(currentImage, loadId, "WebM file is empty (0 bytes)");
+                    return;
+                }
+
+                // Make the black WebView2 surface visible before initializing so WPF arranges
+                // a non-zero HWND before EnsureCoreWebView2Async runs.
+                _isWebMActive = true;
+                WebMDisplay.Visibility = Visibility.Visible;
+
+                _loggingService?.LogInfo(
+                    "Loading WebM via WebView2 (loadId={LoadId}): {Path} ({Bytes} bytes)",
+                    loadId,
+                    currentImage.FilePath,
+                    fileInfo.Length);
+
+                var ready = await EnsureWebMInitializedAsync();
+                if (_isClosing || loadId != _webMLoadGeneration)
+                    return;
+
+                if (!ready || WebMDisplay.CoreWebView2 == null)
+                {
+                    ShowBlackScreenForWebMError(currentImage, loadId, "WebView2 could not be initialized for WebM playback");
+                    return;
+                }
+
+                var fullPath = Path.GetFullPath(currentImage.FilePath);
+                var mediaKey = $"viewer-{loadId}.webm";
+                _webMMediaPaths.Clear();
+                _webMMediaPaths[mediaKey] = fullPath;
+
+                var mediaUrl = $"https://{WebView2MediaHelper.VirtualHostName}/{mediaKey}";
+                var urlJson = JsonSerializer.Serialize(mediaUrl);
+                var audioLiteral = _session.AudioEnabled ? "true" : "false";
+                var cursorLiteral = _isCursorHidden ? "true" : "false";
+
+                WebMDisplay.Visibility = Visibility.Visible;
+                WebMDisplay.Focus();
+
+                var scriptResult = await WebMDisplay.CoreWebView2.ExecuteScriptAsync(
+                    $"window.daisyPlayer.setCursorHidden({cursorLiteral});" +
+                    $"window.daisyPlayer.load({urlJson}, {audioLiteral}, {loadId});");
+                _loggingService?.LogInfo(
+                    "Invoked daisyPlayer.load (loadId={LoadId}, url={Url}, audio={Audio}) -> {Result}",
+                    loadId,
+                    mediaUrl,
+                    _session.AudioEnabled,
+                    scriptResult);
+            }
+            catch (Exception ex)
+            {
+                ShowBlackScreenForWebMError(currentImage, loadId, ex.Message, ex);
+            }
+        }
+
+        private Task<bool> EnsureWebMInitializedAsync()
+        {
+            if (_webMInitialized && WebMDisplay.CoreWebView2 != null)
+                return Task.FromResult(true);
+
+            if (_webMInitFailed)
+                return Task.FromResult(false);
+
+            _webMInitTask ??= InitializeWebMCoreAsync();
+            return _webMInitTask;
+        }
+
+        private async Task<bool> InitializeWebMCoreAsync()
+        {
+            var initWatch = System.Diagnostics.Stopwatch.StartNew();
+            try
+            {
+                // Ensure the parent Window HWND exists before calling EnsureCoreWebView2Async,
+                // since DisplayCurrentImage() may run in the constructor before Show/ShowDialog.
+                var loaded = await _windowLoadedTcs.Task;
+                if (!loaded || _isClosing)
+                    return false;
+
+                _loggingService?.LogInfo("Initializing WebView2 viewer for WebM playback...");
+
+                var userDataFolder = WebView2MediaHelper.GetUserDataFolder("Viewer");
+                var options = WebView2MediaHelper.CreateEnvironmentOptions();
+                _webMEnvironment = await CoreWebView2Environment.CreateAsync(null, userDataFolder, options);
+
+                if (_isClosing)
+                    return false;
+
+                await WebMDisplay.EnsureCoreWebView2Async(_webMEnvironment);
+                if (_isClosing || WebMDisplay.CoreWebView2 == null)
+                    return false;
+
+                var core = WebMDisplay.CoreWebView2;
+                core.Settings.AreDefaultContextMenusEnabled = false;
+                core.Settings.AreDevToolsEnabled = false;
+                core.Settings.IsStatusBarEnabled = false;
+                core.Settings.IsZoomControlEnabled = false;
+                core.AddWebResourceRequestedFilter(
+                    $"https://{WebView2MediaHelper.VirtualHostName}/*",
+                    CoreWebView2WebResourceContext.All);
+                core.WebResourceRequested += WebMDisplay_WebResourceRequested;
+                core.WebMessageReceived += WebMDisplay_WebMessageReceived;
+
+                var navCompleted = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+                void OnNavigationCompleted(object? sender, CoreWebView2NavigationCompletedEventArgs e)
+                {
+                    core.NavigationCompleted -= OnNavigationCompleted;
+                    if (!e.IsSuccess)
+                    {
+                        _loggingService?.LogError(
+                            "WebView2 player navigation failed: {Status}",
+                            null,
+                            e.WebErrorStatus);
+                    }
+                    navCompleted.TrySetResult(e.IsSuccess);
+                }
+
+                core.NavigationCompleted += OnNavigationCompleted;
+                var hostFolder = WebView2MediaHelper.EnsureHostHtmlFile(
+                    "player.html",
+                    WebView2MediaHelper.BuildPlayerHtml());
+                core.SetVirtualHostNameToFolderMapping(
+                    WebView2MediaHelper.HostVirtualHostName,
+                    hostFolder,
+                    CoreWebView2HostResourceAccessKind.Allow);
+                core.Navigate(WebView2MediaHelper.BuildHostUrl("player.html"));
+
+                var success = await navCompleted.Task;
+                if (!success)
+                {
+                    _webMInitFailed = true;
+                    _loggingService?.LogError("WebView2 player host page failed to load for WebM playback.");
+                    return false;
+                }
+
+                _webMInitialized = true;
+                _loggingService?.LogInfo(
+                    "WebView2 viewer initialized in {ElapsedMs}ms",
+                    initWatch.ElapsedMilliseconds);
+                return true;
+            }
+            catch (Exception ex)
+            {
+                _webMInitFailed = true;
+                _loggingService?.LogError("Failed to initialize WebView2 for WebM playback", ex);
+                return false;
+            }
+        }
+
+        private void StopWebMDisplay()
+        {
+            _webMLoadGeneration++;
+            _isWebMActive = false;
+            WebMDisplay.Visibility = Visibility.Collapsed;
+
+            if (_webMInitialized && !_isClosing && WebMDisplay.CoreWebView2 != null)
+            {
+                _ = WebMDisplay.CoreWebView2.ExecuteScriptAsync("window.daisyPlayer && window.daisyPlayer.stop();");
+            }
+        }
+
+        private void ShowBlackScreenForWebMError(
+            ImageFile currentImage,
+            int loadId,
+            string reason,
+            Exception? exception = null)
+        {
+            if (_isClosing || loadId != _webMLoadGeneration)
+                return;
+
+            _loggingService?.LogError(
+                "WebM playback failed for {Path}: {Reason}",
+                exception,
+                currentImage.FilePath,
+                reason);
+
+            _isWebMActive = false;
+            WebMDisplay.Visibility = Visibility.Collapsed;
+            VideoDisplay.Visibility = Visibility.Collapsed;
+            GifDisplay.Visibility = Visibility.Collapsed;
+            ImageDisplay.Visibility = Visibility.Collapsed;
+            ImageDisplay.Source = null;
+            VideoNotSupportedOverlay.Visibility = Visibility.Collapsed;
+
+            if (_webMInitialized && WebMDisplay.CoreWebView2 != null)
+            {
+                _ = WebMDisplay.CoreWebView2.ExecuteScriptAsync("window.daisyPlayer && window.daisyPlayer.stop();");
+            }
+
+            UpdateFileNameDisplay(currentImage);
+            Focus();
+        }
+
+        private void WebMDisplay_WebResourceRequested(object? sender, CoreWebView2WebResourceRequestedEventArgs e)
+        {
+            if (_webMEnvironment == null)
+                return;
+
+            WebView2MediaHelper.HandleMediaWebResourceRequested(
+                e,
+                _webMEnvironment,
+                uri =>
+                {
+                    var key = uri.AbsolutePath.TrimStart('/');
+                    return _webMMediaPaths.TryGetValue(key, out var path) ? path : null;
+                },
+                _loggingService);
+        }
+
+        private void WebMDisplay_WebMessageReceived(object? sender, CoreWebView2WebMessageReceivedEventArgs e)
+        {
+            if (_isClosing)
+                return;
+
+            WebMessagePayload? payload;
+            try
+            {
+                payload = JsonSerializer.Deserialize<WebMessagePayload>(
+                    e.WebMessageAsJson,
+                    new JsonSerializerOptions { PropertyNameCaseInsensitive = true });
+            }
+            catch
+            {
+                return;
+            }
+
+            if (payload == null || string.IsNullOrEmpty(payload.Type))
+                return;
+
+            switch (payload.Type)
+            {
+                case "opened":
+                    if (payload.LoadId == _webMLoadGeneration)
+                    {
+                        _loggingService?.LogInfo(
+                            "WebM playback opened: {Source} ({Details})",
+                            payload.Src ?? "(unknown)",
+                            payload.Message ?? string.Empty);
+                    }
+                    break;
+                case "debug":
+                    if (payload.LoadId == _webMLoadGeneration)
+                    {
+                        _loggingService?.LogInfo(
+                            "WebM player state (loadId={LoadId}): {Message}",
+                            payload.LoadId,
+                            payload.Message ?? string.Empty);
+                    }
+                    break;
+                case "error":
+                    if (payload.LoadId == _webMLoadGeneration && _session.CurrentImage != null)
+                    {
+                        ShowBlackScreenForWebMError(
+                            _session.CurrentImage,
+                            payload.LoadId,
+                            payload.Message ?? "WebM media playback error");
+                    }
+                    break;
+                case "keydown":
+                    HandleWebMKeyDown(payload);
+                    break;
+                case "mousedown":
+                    if (payload.Button == 0)
+                        ShowPreviousImage();
+                    else if (payload.Button == 2)
+                        ShowNextImage();
+                    else if (payload.Button == 1)
+                        Close();
+                    break;
+                case "wheel":
+                    if (payload.DeltaY < 0)
+                        ShowPreviousImage();
+                    else if (payload.DeltaY > 0)
+                        ShowNextImage();
+                    break;
+                case "mousemove":
+                    HandleMouseActivity(new Point(payload.X, payload.Y));
+                    break;
+            }
+        }
+
+        private void HandleWebMKeyDown(WebMessagePayload payload)
+        {
+            if (_windowMode == SlideshowWindowMode.FloatingWindow
+                && (payload.Code == "BracketRight" || payload.Key == "]")
+                && ((payload.CtrlKey && payload.ShiftKey) || (payload.CtrlKey && payload.AltKey)))
+            {
+                Close();
+                return;
+            }
+
+            switch (payload.Key)
+            {
+                case "ArrowRight":
+                    ShowNextImage();
+                    break;
+                case "ArrowLeft":
+                    ShowPreviousImage();
+                    break;
+                case " ":
+                    MarkCurrentImage();
+                    break;
+                case "m":
+                case "M":
+                    if (!payload.CtrlKey && !payload.AltKey)
+                        ToggleAudio();
+                    break;
+                case "Escape":
+                case "F11":
+                    Close();
+                    break;
+                case "1": case "2": case "3": case "4": case "5":
+                case "6": case "7": case "8": case "9": case "0":
+                    _onAddToFavorites?.Invoke(payload.Key);
+                    break;
+            }
+        }
+
+        private void UpdateWebMCursorVisibility(bool hidden)
+        {
+            if (_webMInitialized && !_isClosing && _isWebMActive && WebMDisplay.CoreWebView2 != null)
+            {
+                var hiddenLiteral = hidden ? "true" : "false";
+                _ = WebMDisplay.CoreWebView2.ExecuteScriptAsync(
+                    $"window.daisyPlayer && window.daisyPlayer.setCursorHidden({hiddenLiteral});");
+            }
         }
 
         /// <summary>
@@ -379,6 +803,7 @@ public partial class SlideshowWindow : Window
                 VideoDisplay.Stop();
                 VideoDisplay.Source = null;
                 StopGifDisplay();
+                StopWebMDisplay();
                 
                 // Ensure we have a valid file path
                 if (!System.IO.File.Exists(videoPath))
@@ -406,6 +831,7 @@ public partial class SlideshowWindow : Window
                 // The MediaOpened event will fire when the file is ready to play
                 VideoDisplay.Source = fileUri;
                 VideoDisplay.Volume = _session.AudioEnabled ? 1.0 : 0.0;
+                VideoDisplay.IsMuted = !_session.AudioEnabled;
                 return true;
             }
             catch
@@ -488,12 +914,12 @@ public partial class SlideshowWindow : Window
     /// </summary>
     private void MarkCurrentImage()
     {
-        if (_session.Images.Count > 0)
+        if (_session.Images.Count > 0 && _session.CurrentImage != null)
         {
             _session.MarkCurrent();
-            DisplayCurrentImage(); // Refresh to update color
+            UpdateFileNameDisplay(_session.CurrentImage);
 
-            if (_session.CurrentImage?.IsMarked == true)
+            if (_session.CurrentImage.IsMarked)
             {
                 ShowFileNameTemporarily();
             }
@@ -511,12 +937,75 @@ public partial class SlideshowWindow : Window
     }
 
     /// <summary>
+    /// Updates the audio status indicator in the bottom bar.
+    /// </summary>
+    private void UpdateAudioStatusDisplay()
+    {
+        if (AudioStatusDisplay == null)
+            return;
+
+        if (_session.AudioEnabled)
+        {
+            AudioStatusDisplay.Text = "🔊";
+            AudioStatusDisplay.Foreground = System.Windows.Media.Brushes.Gold;
+            AudioStatusDisplay.ToolTip = "Audio on (press M to mute)";
+        }
+        else
+        {
+            AudioStatusDisplay.Text = "🔇 Muted";
+            AudioStatusDisplay.Foreground = System.Windows.Media.Brushes.Gray;
+            AudioStatusDisplay.ToolTip = "Audio muted (press M to unmute)";
+        }
+    }
+
+    private void AudioStatusDisplay_MouseDown(object sender, MouseButtonEventArgs e)
+    {
+        e.Handled = true;
+        if (e.ChangedButton == MouseButton.Left)
+        {
+            ToggleAudio();
+        }
+    }
+
+    private void ApplyAudioState(bool showIndicator)
+    {
+        VideoDisplay.Volume = _session.AudioEnabled ? 1.0 : 0.0;
+        VideoDisplay.IsMuted = !_session.AudioEnabled;
+        if (_webMInitialized && !_isClosing && WebMDisplay.CoreWebView2 != null)
+        {
+            var mutedLiteral = _session.AudioEnabled ? "false" : "true";
+            _ = WebMDisplay.CoreWebView2.ExecuteScriptAsync(
+                $"window.daisyPlayer && window.daisyPlayer.setMuted({mutedLiteral});");
+        }
+
+        UpdateAudioStatusDisplay();
+        if (showIndicator)
+        {
+            ShowFileNameTemporarily();
+        }
+    }
+
+    /// <summary>
+    /// Synchronizes audio state from the main window without firing the change callback.
+    /// </summary>
+    public void SetAudioEnabled(bool enabled)
+    {
+        if (_session.AudioEnabled == enabled)
+            return;
+
+        _session.SetAudioEnabled(enabled);
+        ApplyAudioState(showIndicator: true);
+    }
+
+    /// <summary>
     /// Toggles audio on/off for video playback
     /// </summary>
     private void ToggleAudio()
     {
         _session.ToggleAudio();
-        VideoDisplay.Volume = _session.AudioEnabled ? 1.0 : 0.0;
+        ApplyAudioState(showIndicator: true);
+        _loggingService?.LogInfo("Viewer audio toggled: {State}", _session.AudioEnabled ? "enabled" : "muted");
+        _onAudioChanged?.Invoke(_session.AudioEnabled);
     }
 
     /// <summary>
@@ -549,7 +1038,10 @@ public partial class SlideshowWindow : Window
                 MarkCurrentImage();
                 break;
             case Key.M:
-                ToggleAudio();
+                if (modifiers == ModifierKeys.None || modifiers == ModifierKeys.Shift)
+                    ToggleAudio();
+                else
+                    e.Handled = false;
                 break;
             case Key.Escape:
             case Key.F11:
@@ -632,7 +1124,11 @@ public partial class SlideshowWindow : Window
     private void SlideshowWindow_MouseMove(object sender, MouseEventArgs e)
     {
         // Only respond to actual mouse movement, not UI focus events
-        Point currentPosition = e.GetPosition(this);
+        HandleMouseActivity(e.GetPosition(this));
+    }
+
+    private void HandleMouseActivity(Point currentPosition)
+    {
         if (currentPosition == _lastMousePosition)
             return;
 
@@ -643,6 +1139,7 @@ public partial class SlideshowWindow : Window
         {
             Mouse.OverrideCursor = null;
             _isCursorHidden = false;
+            UpdateWebMCursorVisibility(false);
             SetFileNamePanelVisible(true);
         }
 
@@ -659,6 +1156,7 @@ public partial class SlideshowWindow : Window
         _cursorHideTimer?.Stop();
         Mouse.OverrideCursor = Cursors.None;
         _isCursorHidden = true;
+        UpdateWebMCursorVisibility(true);
         SetFileNamePanelVisible(false);
     }
 

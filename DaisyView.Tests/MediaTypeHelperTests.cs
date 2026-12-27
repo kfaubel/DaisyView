@@ -25,6 +25,7 @@ public class MediaTypeHelperTests
     [InlineData("video.avi", true)]
     [InlineData("video.mpeg", true)]
     [InlineData("video.mpg", true)]
+    [InlineData("video.webm", true)]
     public void IsSupportedMedia_ReturnsTrue_ForSupportedExtensions(string fileName, bool expected)
     {
         Assert.Equal(expected, MediaTypeHelper.IsSupportedMedia(fileName));
@@ -86,6 +87,7 @@ public class MediaTypeHelperTests
     [InlineData("video.avi", true)]
     [InlineData("video.mpeg", true)]
     [InlineData("video.mpg", true)]
+    [InlineData("video.webm", true)]
     public void IsVideoFile_ReturnsTrue_ForVideoExtensions(string fileName, bool expected)
     {
         Assert.Equal(expected, MediaTypeHelper.IsVideoFile(fileName));
@@ -146,6 +148,23 @@ public class MediaTypeHelperTests
 
     #region AllSupportedExtensions Tests
 
+    [Theory]
+    [InlineData("video.webm", true)]
+    [InlineData("VIDEO.WEBM", true)]
+    [InlineData("Video.WebM", true)]
+    public void IsWebM_ReturnsTrue_ForWebMFiles(string fileName, bool expected)
+    {
+        Assert.Equal(expected, MediaTypeHelper.IsWebM(fileName));
+    }
+
+    [Theory]
+    [InlineData("video.mp4")]
+    [InlineData("photo.webp")]
+    public void IsWebM_ReturnsFalse_ForNonWebMFiles(string fileName)
+    {
+        Assert.False(MediaTypeHelper.IsWebM(fileName));
+    }
+
     [Fact]
     public void AllSupportedExtensions_ContainsExpectedExtensions()
     {
@@ -154,6 +173,7 @@ public class MediaTypeHelperTests
         Assert.Contains(".png", MediaTypeHelper.AllSupportedExtensions);
         Assert.Contains(".gif", MediaTypeHelper.AllSupportedExtensions);
         Assert.Contains(".mp4", MediaTypeHelper.AllSupportedExtensions);
+        Assert.Contains(".webm", MediaTypeHelper.AllSupportedExtensions);
         Assert.Contains(".fits", MediaTypeHelper.AllSupportedExtensions);
         Assert.Contains(".fit", MediaTypeHelper.AllSupportedExtensions);
     }
@@ -161,8 +181,8 @@ public class MediaTypeHelperTests
     [Fact]
     public void AllSupportedExtensions_HasExpectedCount()
     {
-        // 10 image extensions + 4 video extensions = 14
-        Assert.Equal(14, MediaTypeHelper.AllSupportedExtensions.Length);
+        // 10 image extensions + 5 video extensions = 15
+        Assert.Equal(15, MediaTypeHelper.AllSupportedExtensions.Length);
     }
 
     #endregion

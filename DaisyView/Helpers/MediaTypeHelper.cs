@@ -23,7 +23,7 @@ public static class MediaTypeHelper
     /// </summary>
     private static readonly HashSet<string> VideoExtensions = new(StringComparer.OrdinalIgnoreCase)
     {
-        ".mp4", ".avi", ".mpeg", ".mpg"
+        ".mp4", ".avi", ".mpeg", ".mpg", ".webm"
     };
 
     /// <summary>
@@ -32,7 +32,7 @@ public static class MediaTypeHelper
     public static readonly string[] AllSupportedExtensions = 
     {
         ".jpg", ".jpeg", ".png", ".gif", ".bmp", ".tif", ".tiff", ".webp", ".fits", ".fit",
-        ".mp4", ".avi", ".mpeg", ".mpg"
+        ".mp4", ".avi", ".mpeg", ".mpg", ".webm"
     };
 
     /// <summary>
@@ -76,6 +76,14 @@ public static class MediaTypeHelper
     public static bool IsMp4(string filePath)
     {
         return Path.GetExtension(filePath).Equals(".mp4", StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// <summary>
+    /// Checks if a file is a WebM video (plays via WebView2)
+    /// </summary>
+    public static bool IsWebM(string filePath)
+    {
+        return Path.GetExtension(filePath).Equals(".webm", StringComparison.OrdinalIgnoreCase);
     }
 
     /// <summary>

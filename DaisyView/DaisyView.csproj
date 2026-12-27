@@ -12,7 +12,7 @@
     <WarningsNotAsErrors>$(WarningsNotAsErrors);NU1701</WarningsNotAsErrors>
     <AssemblyName>DaisyView</AssemblyName>
     <RootNamespace>DaisyView</RootNamespace>
-    <Version>2.0.0</Version>
+    <Version>2.1.0</Version>
     <Title>DaisyView - Image Viewer</Title>
     <Description>A feature-rich image viewer with file system navigation and slideshow capabilities</Description>
     <ApplicationIcon>daisy-icon.ico</ApplicationIcon>
@@ -41,6 +41,13 @@
 
     <!-- GIF animation: correct frame compositing and infinite looping without MediaElement stalls -->
     <PackageReference Include="XamlAnimatedGif" Version="2.3.2" />
+
+    <!-- WebView2 for native WebM (VP8/VP9/AV1) playback and thumbnail extraction -->
+    <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.3296.44" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="DaisyView.Tests" />
   </ItemGroup>
 
 </Project>

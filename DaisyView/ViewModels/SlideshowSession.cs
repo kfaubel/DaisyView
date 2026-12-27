@@ -67,4 +67,9 @@ public sealed class SlideshowSession
     {
         AudioEnabled = !AudioEnabled;
     }
+
+    public void SetAudioEnabled(bool enabled)
+    {
+        AudioEnabled = enabled;
+    }
 }

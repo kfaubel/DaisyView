@@ -7,6 +7,7 @@ using System.Runtime.InteropServices;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Media;
+using DaisyView.Constants;
 using DaisyView.Services;
 using DaisyView.Views;
 using Microsoft.Extensions.DependencyInjection;
@@ -321,7 +322,7 @@ public partial class App : Application
             $"An unexpected error occurred and DaisyView must close.\n\n" +
             $"Error: {e.Exception.Message}\n\n" +
             $"Technical details have been logged to:\n" +
-            $"{Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "DaisyView", "logs")}",
+            $"{Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), AppConstants.Paths.AppDataFolderName, AppConstants.Paths.LogsFolderName)}",
             "Critical Error - DaisyView Closing",
             MessageBoxButton.OK,
             MessageBoxImage.Error);

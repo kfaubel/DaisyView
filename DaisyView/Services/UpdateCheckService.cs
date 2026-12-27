@@ -88,31 +88,131 @@ public class UpdateCheckService
     }
 
     /// <summary>
-    /// Compares two version strings (e.g., "1.0.0" vs "1.0.1")
-    /// Returns true if newVersion is greater than currentVersion
+    /// Compares two version strings using SemVer 2.0.0 precedence (also accepting 2- and 4-part numeric versions).
+    /// Returns true if newVersion is greater than currentVersion.
     /// </summary>
     public static bool IsNewerVersion(string currentVersion, string newVersion)
     {
-        try
-        {
-            var current = Version.Parse(NormalizeVersion(currentVersion));
-            var newer = Version.Parse(NormalizeVersion(newVersion));
-            return newer > current;
-        }
-        catch
+        if (!TryParseSemanticVersion(currentVersion, out var current)
+            || !TryParseSemanticVersion(newVersion, out var newer))
         {
             return false;
         }
+
+        return newer.CompareTo(current) > 0;
     }
 
-    /// <summary>
-    /// Normalizes a version string by removing 'v' prefix if present
-    /// </summary>
-    private static string NormalizeVersion(string version)
+    private readonly record struct ParsedSemVer(
+        int Major,
+        int Minor,
+        int Patch,
+        int Revision,
+        string[] PreRelease) : IComparable<ParsedSemVer>
     {
-        return version.StartsWith("v", StringComparison.OrdinalIgnoreCase) 
-            ? version[1..] 
-            : version;
+        public int CompareTo(ParsedSemVer other)
+        {
+            var cmp = Major.CompareTo(other.Major);
+            if (cmp != 0) return cmp;
+            cmp = Minor.CompareTo(other.Minor);
+            if (cmp != 0) return cmp;
+            cmp = Patch.CompareTo(other.Patch);
+            if (cmp != 0) return cmp;
+            cmp = Revision.CompareTo(other.Revision);
+            if (cmp != 0) return cmp;
+
+            // A version without pre-release identifiers has higher precedence than one with them.
+            var thisHasPre = PreRelease.Length > 0;
+            var otherHasPre = other.PreRelease.Length > 0;
+            if (!thisHasPre && !otherHasPre) return 0;
+            if (!thisHasPre) return 1;
+            if (!otherHasPre) return -1;
+
+            var minLen = Math.Min(PreRelease.Length, other.PreRelease.Length);
+            for (var i = 0; i < minLen; i++)
+            {
+                var a = PreRelease[i];
+                var b = other.PreRelease[i];
+                var aIsNum = long.TryParse(a, out var aNum);
+                var bIsNum = long.TryParse(b, out var bNum);
+
+                if (aIsNum && bIsNum)
+                {
+                    cmp = aNum.CompareTo(bNum);
+                    if (cmp != 0) return cmp;
+                }
+                else if (aIsNum != bIsNum)
+                {
+                    // Numeric identifiers always have lower precedence than non-numeric identifiers.
+                    return aIsNum ? -1 : 1;
+                }
+                else
+                {
+                    cmp = string.CompareOrdinal(a, b);
+                    if (cmp != 0) return cmp;
+                }
+            }
+
+            return PreRelease.Length.CompareTo(other.PreRelease.Length);
+        }
+    }
+
+    private static bool TryParseSemanticVersion(string? versionText, out ParsedSemVer parsed)
+    {
+        parsed = default;
+        if (string.IsNullOrWhiteSpace(versionText))
+            return false;
+
+        var text = versionText.Trim();
+        if (text.StartsWith("v", StringComparison.OrdinalIgnoreCase))
+        {
+            text = text[1..];
+        }
+
+        // Ignore build metadata (+...) for version precedence.
+        var plusIndex = text.IndexOf('+');
+        if (plusIndex >= 0)
+        {
+            text = text[..plusIndex];
+        }
+
+        string[] preRelease = Array.Empty<string>();
+        var dashIndex = text.IndexOf('-');
+        if (dashIndex >= 0)
+        {
+            var preText = text[(dashIndex + 1)..];
+            text = text[..dashIndex];
+            if (string.IsNullOrEmpty(preText))
+                return false;
+
+            preRelease = preText.Split('.');
+            foreach (var identifier in preRelease)
+            {
+                if (string.IsNullOrEmpty(identifier))
+                    return false;
+
+                foreach (var ch in identifier)
+                {
+                    if (!((ch >= '0' && ch <= '9') || (ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z') || ch == '-'))
+                        return false;
+                }
+            }
+        }
+
+        var parts = text.Split('.');
+        if (parts.Length < 2 || parts.Length > 4)
+            return false;
+
+        var nums = new int[4];
+        for (var i = 0; i < parts.Length; i++)
+        {
+            if (string.IsNullOrEmpty(parts[i]) || !int.TryParse(parts[i], out var value) || value < 0)
+                return false;
+
+            nums[i] = value;
+        }
+
+        parsed = new ParsedSemVer(nums[0], nums[1], nums[2], nums[3], preRelease);
+        return true;
     }
 
     /// <summary>

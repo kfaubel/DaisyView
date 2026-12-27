@@ -2,6 +2,7 @@ using System;
 using System.Diagnostics;
 using System.Windows;
 using System.Windows.Navigation;
+using DaisyView.Constants;
 
 namespace DaisyView.Views;
 
@@ -65,8 +66,8 @@ public partial class HelpWindow : Window
         {
             var logsPath = System.IO.Path.Combine(
                 Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-                "DaisyView",
-                "logs");
+                AppConstants.Paths.AppDataFolderName,
+                AppConstants.Paths.LogsFolderName);
 
             if (!System.IO.Directory.Exists(logsPath))
             {

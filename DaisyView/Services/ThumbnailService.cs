@@ -28,6 +28,8 @@ public class ThumbnailService : IDisposable
     private const int UiBatchSize = 24;
     private readonly LoggingService _loggingService;
     private readonly FitsImageService _fitsImageService;
+    private readonly WebMThumbnailExtractor? _webMThumbnailExtractor;
+    private readonly Func<string, int, byte[]?>? _customWebMThumbnailExtractor;
     private readonly string _thumbnailCacheFolder;
     private CancellationTokenSource? _backgroundTaskCancellation;
     private volatile int _currentThumbnailSize = 200; // Default size - volatile for thread safety
@@ -37,10 +39,27 @@ public class ThumbnailService : IDisposable
     private sealed record ThumbnailWorkResult(ImageFile ImageFile, byte[] ThumbnailData);
     
     public ThumbnailService(LoggingService loggingService)
+        : this(
+            loggingService,
+            thumbnailCacheFolder: null,
+            customWebMThumbnailExtractor: null)
+    {
+    }
+
+    internal ThumbnailService(
+        LoggingService loggingService,
+        string? thumbnailCacheFolder,
+        Func<string, int, byte[]?>? customWebMThumbnailExtractor = null)
     {
         _loggingService = loggingService;
         _fitsImageService = new FitsImageService(loggingService);
-        _thumbnailCacheFolder = Path.Combine(
+        _customWebMThumbnailExtractor = customWebMThumbnailExtractor;
+        if (_customWebMThumbnailExtractor == null)
+        {
+            _webMThumbnailExtractor = new WebMThumbnailExtractor(loggingService);
+        }
+
+        _thumbnailCacheFolder = thumbnailCacheFolder ?? Path.Combine(
             Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
             AppConstants.Paths.AppDataFolderName,
             "ThumbnailCache");
@@ -286,30 +305,53 @@ public class ThumbnailService : IDisposable
     }
 
     /// <summary>
-    /// Generates thumbnail data for an image file (runs on background thread)
+    /// Generates thumbnail data for an image file (runs on background thread).
+    /// Video placeholder fallback images are intentionally NOT written to disk cache
+    /// so future codec/extractor improvements can generate real thumbnails.
     /// </summary>
-    private byte[]? GenerateThumbnailData(ImageFile imageFile)
+    internal byte[]? GenerateThumbnailData(ImageFile imageFile)
     {
         try
         {
             int thumbnailSize = _currentThumbnailSize;
 
             if (TryGetFileSignature(imageFile.FilePath, out var lastWriteTicks, out var fileLength)
-                && TryReadThumbnailFromDiskCache(imageFile.FilePath, thumbnailSize, lastWriteTicks, fileLength, out var cachedData))
+                && TryReadThumbnailFromDiskCache(imageFile.FilePath, imageFile.IsVideo, thumbnailSize, lastWriteTicks, fileLength, out var cachedData))
             {
                 return cachedData;
             }
 
             BitmapSource? bitmapSource = null;
+            bool isPlaceholder = false;
 
             if (imageFile.IsVideo)
             {
-                if (MediaTypeHelper.IsMpeg(imageFile.FilePath) || MediaTypeHelper.IsMp4(imageFile.FilePath))
+                if (MediaTypeHelper.IsWebM(imageFile.FilePath))
+                {
+                    var webMBytes = _customWebMThumbnailExtractor != null
+                        ? _customWebMThumbnailExtractor(imageFile.FilePath, thumbnailSize)
+                        : _webMThumbnailExtractor?.TryExtractThumbnailBytes(imageFile.FilePath, thumbnailSize);
+
+                    if (webMBytes != null && webMBytes.Length > 0)
+                    {
+                        if (TryGetFileSignature(imageFile.FilePath, out lastWriteTicks, out fileLength))
+                        {
+                            TryWriteThumbnailToDiskCache(imageFile.FilePath, imageFile.IsVideo, thumbnailSize, lastWriteTicks, fileLength, webMBytes);
+                        }
+
+                        return webMBytes;
+                    }
+                }
+                else if (MediaTypeHelper.IsMpeg(imageFile.FilePath) || MediaTypeHelper.IsMp4(imageFile.FilePath))
                 {
                     bitmapSource = TryExtractVideoThumbnail(imageFile.FilePath, thumbnailSize);
                 }
 
-                bitmapSource ??= CreateVideoPlaceholder(thumbnailSize);
+                if (bitmapSource == null)
+                {
+                    bitmapSource = CreateVideoPlaceholder(thumbnailSize);
+                    isPlaceholder = true;
+                }
             }
             else if (MediaTypeHelper.IsFitsFile(imageFile.FilePath))
             {
@@ -340,9 +382,9 @@ public class ThumbnailService : IDisposable
 
             var encoded = ms.ToArray();
 
-            if (TryGetFileSignature(imageFile.FilePath, out lastWriteTicks, out fileLength))
+            if (!isPlaceholder && TryGetFileSignature(imageFile.FilePath, out lastWriteTicks, out fileLength))
             {
-                TryWriteThumbnailToDiskCache(imageFile.FilePath, thumbnailSize, lastWriteTicks, fileLength, encoded);
+                TryWriteThumbnailToDiskCache(imageFile.FilePath, imageFile.IsVideo, thumbnailSize, lastWriteTicks, fileLength, encoded);
             }
 
             return encoded;
@@ -376,13 +418,13 @@ public class ThumbnailService : IDisposable
         }
     }
 
-    private bool TryReadThumbnailFromDiskCache(string filePath, int thumbnailSize, long lastWriteTicks, long fileLength, out byte[] thumbnailData)
+    private bool TryReadThumbnailFromDiskCache(string filePath, bool isVideo, int thumbnailSize, long lastWriteTicks, long fileLength, out byte[] thumbnailData)
     {
         thumbnailData = Array.Empty<byte>();
 
         try
         {
-            var cachePath = GetThumbnailCacheFilePath(filePath, thumbnailSize, lastWriteTicks, fileLength);
+            var cachePath = GetThumbnailCacheFilePath(filePath, isVideo, thumbnailSize, lastWriteTicks, fileLength);
             if (!File.Exists(cachePath))
                 return false;
 
@@ -395,11 +437,11 @@ public class ThumbnailService : IDisposable
         }
     }
 
-    private void TryWriteThumbnailToDiskCache(string filePath, int thumbnailSize, long lastWriteTicks, long fileLength, byte[] thumbnailData)
+    private void TryWriteThumbnailToDiskCache(string filePath, bool isVideo, int thumbnailSize, long lastWriteTicks, long fileLength, byte[] thumbnailData)
     {
         try
         {
-            var cachePath = GetThumbnailCacheFilePath(filePath, thumbnailSize, lastWriteTicks, fileLength);
+            var cachePath = GetThumbnailCacheFilePath(filePath, isVideo, thumbnailSize, lastWriteTicks, fileLength);
             File.WriteAllBytes(cachePath, thumbnailData);
         }
         catch
@@ -408,9 +450,12 @@ public class ThumbnailService : IDisposable
         }
     }
 
-    private string GetThumbnailCacheFilePath(string filePath, int thumbnailSize, long lastWriteTicks, long fileLength)
+    private string GetThumbnailCacheFilePath(string filePath, bool isVideo, int thumbnailSize, long lastWriteTicks, long fileLength)
     {
-        var keyMaterial = $"{filePath}|{thumbnailSize}|{lastWriteTicks}|{fileLength}";
+        // Version video cache keys so previously cached placeholder JPEGs are bypassed without
+        // invalidating existing static photo thumbnails.
+        var prefix = isVideo ? "video-v2|" : string.Empty;
+        var keyMaterial = $"{prefix}{filePath}|{thumbnailSize}|{lastWriteTicks}|{fileLength}";
         var keyBytes = Encoding.UTF8.GetBytes(keyMaterial);
         var hashBytes = SHA256.HashData(keyBytes);
         var hash = Convert.ToHexString(hashBytes);
@@ -647,6 +692,7 @@ public class ThumbnailService : IDisposable
             _backgroundTaskCancellation?.Cancel();
             _backgroundTaskCancellation?.Dispose();
             _backgroundTaskCancellation = null;
+            _webMThumbnailExtractor?.Dispose();
         }
 
         _disposed = true;

@@ -147,6 +147,25 @@ public class UpdateCheckServiceTests
         Assert.False(result);
     }
 
+    [Theory]
+    [InlineData("2.0.0-alpha.1", "2.0.0", true)]
+    [InlineData("2.0.0", "2.0.0-beta.1", false)]
+    [InlineData("2.0.0-alpha.1", "2.0.0-alpha.2", true)]
+    [InlineData("2.0.0-alpha.2", "2.0.0-alpha.10", true)]
+    [InlineData("2.0.0-alpha.1", "2.0.0-beta.1", true)]
+    [InlineData("2.0.0-1", "2.0.0-alpha", true)]
+    [InlineData("2.0.0-alpha", "2.0.0-alpha.1", true)]
+    [InlineData("2.0.0+build.1", "2.0.0+build.2", false)]
+    [InlineData("v2.0.0-rc.1+sha.abc", "v2.0.0", true)]
+    [InlineData("2.0.0-", "2.0.1")]
+    [InlineData("2.0.0-alpha..1", "2.0.1")]
+    public void IsNewerVersion_HandlesSemVerPreReleaseAndBuildMetadata(string current, string newer, bool expected = false)
+    {
+        var result = UpdateCheckService.IsNewerVersion(current, newer);
+
+        Assert.Equal(expected, result);
+    }
+
     #endregion
 
     #region GitHub JSON Mapping Tests

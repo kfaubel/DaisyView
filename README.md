@@ -105,7 +105,6 @@ git push origin v1.0.0
 | → | Next image |
 | ← | Previous image |
 | Space | Mark/unmark image |
-| M | Toggle audio mute (videos) |
 | F11 | Enter slideshow mode |
 
 ### Slideshow Mode

@@ -92,4 +92,4 @@ begin
 end;
 
 [UninstallDelete]
-Type: filesandordirs; Name: "{app}\Logs"
+Type: filesandordirs; Name: "{localappdata}\{#MyAppName}\logs"

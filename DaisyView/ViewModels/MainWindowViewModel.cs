@@ -1520,6 +1520,7 @@ public class MainWindowViewModel : ViewModelBase, IDisposable
         try
         {
             AudioEnabled = !AudioEnabled;
+            _floatingViewerWindow?.SetAudioEnabled(AudioEnabled);
             _loggingService.LogUserAction("Toggle audio", $"Audio is now: {(AudioEnabled ? "enabled" : "disabled")}");
         }
         catch (Exception ex)
@@ -1610,7 +1611,10 @@ public class MainWindowViewModel : ViewModelBase, IDisposable
             currentIndex,
             AudioEnabled,
             _fitsImageService,
-            slot => AddToFavoritesSlot(slot));
+            slot => AddToFavoritesSlot(slot),
+            Views.SlideshowWindowMode.Fullscreen,
+            _loggingService,
+            enabled => AudioEnabled = enabled);
         slideshowWindow.Owner = System.Windows.Application.Current.MainWindow;
         slideshowWindow.ShowDialog();
 
@@ -1683,7 +1687,9 @@ public class MainWindowViewModel : ViewModelBase, IDisposable
                 AudioEnabled,
                 _fitsImageService,
                 slot => AddToFavoritesSlot(slot),
-                Views.SlideshowWindowMode.FloatingWindow);
+                Views.SlideshowWindowMode.FloatingWindow,
+                _loggingService,
+                enabled => AudioEnabled = enabled);
             _floatingViewerWindow.Closed += FloatingViewerWindow_Closed;
             _floatingViewerWindow.Show();
             _floatingViewerWindow.Activate();

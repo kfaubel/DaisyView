@@ -1111,6 +1111,38 @@ public partial class MainWindow : Window
             _viewModel?.SelectAll();
             e.Handled = true;
         }
+        else if (key == Key.C && modifiers == ModifierKeys.Control)
+        {
+            if (Keyboard.FocusedElement is not System.Windows.Controls.Primitives.TextBoxBase)
+            {
+                CopyMarkedImages();
+                e.Handled = true;
+            }
+        }
+        else if (key == Key.X && modifiers == ModifierKeys.Control)
+        {
+            if (Keyboard.FocusedElement is not System.Windows.Controls.Primitives.TextBoxBase)
+            {
+                CutMarkedImages();
+                e.Handled = true;
+            }
+        }
+        else if (key == Key.V && modifiers == ModifierKeys.Control)
+        {
+            if (Keyboard.FocusedElement is not System.Windows.Controls.Primitives.TextBoxBase)
+            {
+                PasteFromClipboard();
+                e.Handled = true;
+            }
+        }
+        else if (key == Key.Delete && modifiers == ModifierKeys.None)
+        {
+            if (Keyboard.FocusedElement is not System.Windows.Controls.Primitives.TextBoxBase)
+            {
+                DeleteMarkedImagesToRecycleBin();
+                e.Handled = true;
+            }
+        }
         else if (key == Key.F && Keyboard.Modifiers == ModifierKeys.Shift)
         {
             DismissOpenTooltip();
@@ -1333,6 +1365,11 @@ public partial class MainWindow : Window
     /// </summary>
     private void CopyButton_Click(object sender, RoutedEventArgs e)
     {
+        CopyMarkedImages();
+    }
+
+    private void CopyMarkedImages()
+    {
         if (_viewModel == null)
             return;
 
@@ -1369,6 +1406,11 @@ public partial class MainWindow : Window
     /// Linked files from shortcuts cannot be cut - only directly present files
     /// </summary>
     private void CutButton_Click(object sender, RoutedEventArgs e)
+    {
+        CutMarkedImages();
+    }
+
+    private void CutMarkedImages()
     {
         if (_viewModel == null)
             return;
@@ -1429,6 +1471,11 @@ public partial class MainWindow : Window
     /// Handles the Paste button click - pastes images from clipboard to current folder
     /// </summary>
     private void PasteButton_Click(object sender, RoutedEventArgs e)
+    {
+        PasteFromClipboard();
+    }
+
+    private void PasteFromClipboard()
     {
         if (_viewModel == null || _viewModel.ActiveFolder == null)
         {
@@ -1527,6 +1574,14 @@ public partial class MainWindow : Window
     private void DeleteButton_Click(object sender, RoutedEventArgs e)
     {
         DeleteMarkedImagesToRecycleBin();
+    }
+
+    /// <summary>
+    /// Handles the Move button click - moves marked images to a chosen folder
+    /// </summary>
+    private void MoveButton_Click(object sender, RoutedEventArgs e)
+    {
+        MoveMarkedImagesToFolderDialog();
     }
 
     private void DeleteMarkedImagesToRecycleBin()

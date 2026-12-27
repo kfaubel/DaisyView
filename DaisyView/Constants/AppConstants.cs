@@ -94,7 +94,7 @@ public static class AppConstants
         public const string AppDataFolderName = "DaisyView";
         public const string VideoCacheFolderName = "VideoCache";
         public const string SettingsFileName = "settings.json";
-        public const string LogsFolderName = "Logs";
+        public const string LogsFolderName = "logs";
     }
 
     /// <summary>

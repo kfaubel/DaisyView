@@ -3,6 +3,7 @@ using System.IO;
 using Serilog;
 using Serilog.Core;
 using Serilog.Events;
+using DaisyView.Constants;
 using DaisyView.Models;
 
 namespace DaisyView.Services;
@@ -23,8 +24,8 @@ public class LoggingService
         _settingsService = settingsService;
         _logsFolder = Path.Combine(
             Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-            "DaisyView",
-            "logs");
+            AppConstants.Paths.AppDataFolderName,
+            AppConstants.Paths.LogsFolderName);
         
         InitializeLogger();
     }

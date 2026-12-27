@@ -51,6 +51,21 @@ public class SlideshowSessionTests
     }
 
     [Fact]
+    public void SetAudioEnabled_UpdatesAudioStateExplicitly()
+    {
+        var session = CreateSession();
+
+        session.SetAudioEnabled(false);
+        Assert.False(session.AudioEnabled);
+
+        session.SetAudioEnabled(false);
+        Assert.False(session.AudioEnabled);
+
+        session.SetAudioEnabled(true);
+        Assert.True(session.AudioEnabled);
+    }
+
+    [Fact]
     public void GetImages_ReturnsSessionList()
     {
         var session = CreateSession();

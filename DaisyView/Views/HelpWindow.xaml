@@ -38,7 +38,7 @@
                         </TextBlock>
                         <TextBlock FontSize="12" Foreground="#666666" Margin="0,0,0,4">
                             <Run FontWeight="Bold">Copyright:</Run>
-                            <Run>© 2025 Ken Faubel. All rights reserved.</Run>
+                            <Run>© 2026 Ken Faubel. All rights reserved.</Run>
                         </TextBlock>
                         <TextBlock FontSize="12" Foreground="#666666" Margin="0,8,0,0">
                             <Run FontWeight="Bold">License:</Run>
@@ -114,6 +114,14 @@
                         <TextBlock Text="Move marked images to recycle bin" TextWrapping="Wrap" Foreground="#666666" FontSize="11" Margin="20,0,0,0" />
                     </StackPanel>
 
+                    <!-- Move Button -->
+                    <StackPanel Margin="0,0,0,12">
+                        <TextBlock FontSize="12" FontWeight="Bold" Foreground="#333333" Margin="0,0,0,4">
+                            <Run>📁 Move</Run>
+                        </TextBlock>
+                        <TextBlock Text="Move marked images to a chosen folder" TextWrapping="Wrap" Foreground="#666666" FontSize="11" Margin="20,0,0,0" />
+                    </StackPanel>
+
                     <!-- Invert Selection Button -->
                     <StackPanel Margin="0,0,0,12">
                         <TextBlock FontSize="12" FontWeight="Bold" Foreground="#333333" Margin="0,0,0,4">
@@ -136,6 +144,14 @@
                             <Run>★ Favorite</Run>
                         </TextBlock>
                         <TextBlock Text="Mark current folder as favorite (turns gold when active)" TextWrapping="Wrap" Foreground="#666666" FontSize="11" Margin="20,0,0,0" />
+                    </StackPanel>
+
+                    <!-- Audio Toggle -->
+                    <StackPanel Margin="0,0,0,12">
+                        <TextBlock FontSize="12" FontWeight="Bold" Foreground="#333333" Margin="0,0,0,4">
+                            <Run>🔊 Audio</Run>
+                        </TextBlock>
+                        <TextBlock Text="Mute or unmute video audio in slideshow and floating viewer" TextWrapping="Wrap" Foreground="#666666" FontSize="11" Margin="20,0,0,0" />
                     </StackPanel>
 
                     <!-- Slideshow Button -->
@@ -245,6 +261,7 @@
                             <RowDefinition Height="Auto" />
                             <RowDefinition Height="Auto" />
                             <RowDefinition Height="Auto" />
+                            <RowDefinition Height="Auto" />
                         </Grid.RowDefinitions>
 
                         <TextBlock Grid.Row="0" Grid.Column="0" FontSize="11" FontWeight="Bold" Foreground="#333333" Margin="0,0,0,4">Right Arrow</TextBlock>
@@ -256,8 +273,11 @@
                         <TextBlock Grid.Row="2" Grid.Column="0" FontSize="11" FontWeight="Bold" Foreground="#333333" Margin="0,0,0,4">Space</TextBlock>
                         <TextBlock Grid.Row="2" Grid.Column="1" FontSize="11" Foreground="#666666" Margin="0,0,0,4">Mark/unmark current image</TextBlock>
 
-                        <TextBlock Grid.Row="3" Grid.Column="0" FontSize="11" FontWeight="Bold" Foreground="#333333">Escape / F11</TextBlock>
-                        <TextBlock Grid.Row="3" Grid.Column="1" FontSize="11" Foreground="#666666">Exit slideshow</TextBlock>
+                        <TextBlock Grid.Row="3" Grid.Column="0" FontSize="11" FontWeight="Bold" Foreground="#333333" Margin="0,0,0,4">M</TextBlock>
+                        <TextBlock Grid.Row="3" Grid.Column="1" FontSize="11" Foreground="#666666" Margin="0,0,0,4">Mute/unmute audio (videos)</TextBlock>
+
+                        <TextBlock Grid.Row="4" Grid.Column="0" FontSize="11" FontWeight="Bold" Foreground="#333333">Escape / F11</TextBlock>
+                        <TextBlock Grid.Row="4" Grid.Column="1" FontSize="11" Foreground="#666666">Exit slideshow</TextBlock>
                     </Grid>
                     
                     <TextBlock Text="Slideshow Mouse Controls" FontSize="14" FontWeight="Bold" Foreground="#555555" Margin="0,12,0,8" />

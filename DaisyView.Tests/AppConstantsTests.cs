@@ -105,7 +105,7 @@ public class AppConstantsTests
         Assert.Equal("DaisyView", AppConstants.Paths.AppDataFolderName);
         Assert.Equal("VideoCache", AppConstants.Paths.VideoCacheFolderName);
         Assert.Equal("settings.json", AppConstants.Paths.SettingsFileName);
-        Assert.Equal("Logs", AppConstants.Paths.LogsFolderName);
+        Assert.Equal("logs", AppConstants.Paths.LogsFolderName);
     }
 
     [Fact]

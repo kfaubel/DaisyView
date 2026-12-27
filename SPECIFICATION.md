@@ -38,7 +38,7 @@ The installer is an Inno Setup installer.
 - Creates an application Start Menu shortcut.
 - Creates an uninstall entry.
 - Launches the application after installation unless silently configured otherwise.
-- Launches the .NET 8 download page and refuses installation if the Desktop Runtime is absent and the user chooses to download it.
+- Refuses installation if the .NET 8 Desktop Runtime is absent, and opens the download page if the user chooses Yes.
 - Portable release: a ZIP containing the published application.
 - Release artifacts:
   - `DaisyView-win-x64-vX.Y.Z.zip`
@@ -284,14 +284,15 @@ From left to right:
 7. Paste.
 8. Invert selection.
 9. Delete.
-10. Random toggle.
-11. Favorite toggle.
-12. Audio toggle.
-13. Floating-viewer button.
-14. Fullscreen-slideshow button.
-15. Help/about button docked on the right.
+10. Move.
+11. Random toggle.
+12. Favorite toggle.
+13. Audio toggle.
+14. Floating-viewer button.
+15. Fullscreen-slideshow button.
+16. Help/about button docked on the right.
 
-Button icon colors are white unless active or disabled. Active random and favorite states are gold. Disabled copy/cut/invert/delete controls are gray.
+Button icon colors are white unless active or disabled. Active random and favorite states are gold. Disabled copy/cut/invert/delete/move controls are gray.
 
 ### 7.1 Thumbnail Size
 
@@ -381,8 +382,10 @@ Thumbnail height is computed from width and the unit dimensions. Changing ratio 
 ### 7.10 Audio
 
 - Default enabled.
-- Toggling changes the video playback volume.
+- Toggling changes the video playback volume and mute state.
 - Audio state is passed into every slideshow or floating viewer opened after the toggle.
+- Toggling the main-window toolbar audio button while a floating viewer is open immediately updates that floating viewer.
+- Toggling audio inside fullscreen or floating mode (via `M` or clicking the bottom-bar indicator) syncs back to the main window's audio state.
 
 ## 8. Thumbnail Grid Layout
 
@@ -436,14 +439,16 @@ Thumbnail cache key fields:
 - Last-write UTC ticks.
 - File length.
 
-The cache stores JPEG bytes. Cache hits require both the key and existing image file.
+- The cache stores JPEG bytes. Cache hits require both the key and existing image file.
+- Video placeholder fallback images are not written to the disk cache.
 
 Video thumbnails:
 
-- MP4 and MPEG attempt a frame capture on an STA thread.
+- MP4 and MPEG attempt a frame capture on an STA thread via `MediaPlayer`.
+- WebM attempts a frame capture on a lazy, shared hidden WebView2 STA instance via HTML5 `<video>` and `<canvas>` (using virtual host mapping).
 - Capture is around 10% of duration, constrained to 100-1000 ms.
-- Extraction timeout: 3 seconds.
-- Unsupported or failed video capture produces a gray circular play placeholder.
+- Extraction timeout: 3 seconds for MP4/MPEG, 8 seconds for WebM.
+- Unsupported or failed video capture produces a gray circular play placeholder (not persisted to disk cache).
 
 FITS thumbnails:
 
@@ -674,12 +679,12 @@ Supported static and animated extensions:
 Supported video extensions:
 
 ```text
-.mp4 .avi .mpeg .mpg
+.mp4 .avi .mpeg .mpg .webm
 ```
 
 GIF is handled through frame animation rather than the static image loader.
 
-MP4, MPEG, and MPG are the video types treated as displayable by the slideshow.
+MP4, MPEG, MPG, and WebM are the video types treated as displayable by the slideshow (MP4/MPEG/MPG via `MediaElement`; WebM via WebView2 HTML5 `<video>`).
 
 AVI is recognized and thumbnailable but is not silently promoted to direct slideshow playback unless converted support is introduced by future code.
 
@@ -726,8 +731,9 @@ Fullscreen slideshow:
 - Uses a modal dialog.
 - Owner: main window.
 - Contains static image, GIF, video, unsupported overlay, and filename areas.
-- Bottom filename row height: 40 pixels.
-- Filename position is `[currentIndex/total] DisplayName`.
+- Bottom filename row height: 40 pixels, split into two columns:
+  - Left (`*`): filename position `[currentIndex/total] DisplayName` with `CharacterEllipsis` trimming.
+  - Right (`Auto`): clickable audio status indicator showing `🔊` (gold) when audio is enabled or `🔇 Muted` (gray) when muted, with a state-specific tooltip.
 - Marked file names are red; unmarked names are white.
 
 Closing fullscreen returns mark and active-image state to the main collection.
@@ -757,7 +763,7 @@ Keyboard:
 | Right Arrow | Next |
 | Left Arrow | Previous |
 | Space | Toggle mark |
-| M | Toggle audio |
+| M | Toggle audio (without Ctrl or Alt; Shift allowed) |
 | Escape | Close |
 | F11 | Close |
 | 1-9, 0 | Add active media to Favorites slot |
@@ -790,6 +796,7 @@ Mouse:
 | Middle click | Close |
 | Wheel up | Previous |
 | Wheel down | Next |
+| Left click on audio indicator | Toggle audio (does not navigate to previous) |
 | Move | Reveal cursor and filename row |
 
 Navigation wraps from first to last and last to first.
@@ -812,16 +819,14 @@ GIF:
 
 Video:
 
-- Uses WPF `MediaElement`.
-- Manual loaded/unloaded behavior.
-- MP4 and MPEG/MPG are displayable.
-- Source is a `file://` URI.
-- Video volume follows audio state.
-- Playback starts on `MediaOpened`.
-- Video loop is checked every 100 milliseconds.
-- Position resets to zero at near-end.
-- `MediaEnded` restarts from zero.
-- Media failures trigger sequential skip behavior.
+- MP4 and MPEG/MPG use WPF `MediaElement` with manual loaded/unloaded behavior, `file://` URI, 100 ms loop check, `MediaEnded` restart, and sequential skip on `MediaFailed`.
+- WebM uses a lazy-initialized `WebView2` control (`Microsoft.Web.WebView2`) hosting an HTML5 `<video autoplay loop playsinline>` player served via virtual host mapping (`daisyview-media.local`).
+  - Uses Edge WebView2 Runtime (no FFmpeg conversion required).
+  - Forwards keyboard, mouse, wheel, and mousemove events back to `SlideshowWindow`, and syncs audio mute and cursor visibility.
+  - On initialization or playback failure: logs the error, shows a black screen in the media area, and waits for manual navigation without auto-advancing.
+- Video volume and mute state follow audio state (`MediaElement.Volume` and `MediaElement.IsMuted`; WebView2 `daisyPlayer.setMuted`).
+- Audio toggles inside the viewer are logged and synced back to `MainWindowViewModel.AudioEnabled`.
+- External audio updates (from the main-window toolbar to an open floating viewer) apply via `SetAudioEnabled` without re-invoking the change callback.
 
 Unsupported video:
 
@@ -836,6 +841,7 @@ Unsupported video:
 - Movement reveals cursor and filename row.
 - After inactivity, cursor is hidden and filename row fades out.
 - Marking an image immediately shows the filename row and restarts hide timer.
+- Toggling audio (via `M`, clicking the audio indicator, or syncing from the main window) updates the audio indicator, immediately shows the bottom bar, and restarts the hide timer.
 - Closing restores normal cursor and visible filename row.
 
 ## 14. Window and Global Hotkey Behavior
