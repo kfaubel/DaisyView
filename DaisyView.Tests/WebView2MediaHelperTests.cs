@@ -63,6 +63,8 @@ public class WebView2MediaHelperTests
         Assert.Contains("window.chrome.webview.postMessage", html);
         Assert.Contains("autoplay loop playsinline", html);
         Assert.Contains("setCursorHidden", html);
+        Assert.Contains("type: 'progress'", html);
+        Assert.Contains("requestAnimationFrame", html);
     }
 
     [Fact]

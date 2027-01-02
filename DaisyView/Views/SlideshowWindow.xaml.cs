@@ -33,7 +33,10 @@ public partial class SlideshowWindow : Window
 {
     private readonly SlideshowSession _session;
     private DispatcherTimer? _videoLoopTimer;
+    private DispatcherTimer? _playbackProgressTimer;
     private bool _mediaReadyForLooping = false;
+    private Animator? _gifAnimator;
+    private int _gifLoadGeneration;
     private DispatcherTimer? _cursorHideTimer;
     private FitsImageService? _fitsImageService;
     private LoggingService? _loggingService;
@@ -69,6 +72,8 @@ public partial class SlideshowWindow : Window
         public int LoadId { get; set; }
         public string? Src { get; set; }
         public string? Message { get; set; }
+        public double CurrentTime { get; set; }
+        public double Duration { get; set; }
     }
 
         public SlideshowWindow(
@@ -97,6 +102,16 @@ public partial class SlideshowWindow : Window
             _videoLoopTimer = new DispatcherTimer();
             _videoLoopTimer.Interval = AppConstants.Timing.VideoLoopCheckInterval;
             _videoLoopTimer.Tick += VideoLoopTimer_Tick;
+
+            // Setup playback progress update timer for MediaElement videos
+            _playbackProgressTimer = new DispatcherTimer();
+            _playbackProgressTimer.Interval = AppConstants.Timing.PlaybackProgressUpdateInterval;
+            _playbackProgressTimer.Tick += PlaybackProgressTimer_Tick;
+
+            // Wire up GIF animation lifecycle handlers for progress tracking
+            AnimationBehavior.AddLoadedHandler(GifDisplay, GifDisplay_AnimationLoaded);
+            AnimationBehavior.AddAnimationStartedHandler(GifDisplay, GifDisplay_AnimationStarted);
+            AnimationBehavior.AddErrorHandler(GifDisplay, GifDisplay_AnimationError);
 
             // Setup cursor hide timer
             _cursorHideTimer = new DispatcherTimer();
@@ -129,8 +144,13 @@ public partial class SlideshowWindow : Window
                 _windowLoadedTcs.TrySetResult(false);
                 _webMLoadGeneration++;
                 _videoLoopTimer?.Stop();
+                _playbackProgressTimer?.Stop();
+                AnimationBehavior.RemoveLoadedHandler(GifDisplay, GifDisplay_AnimationLoaded);
+                AnimationBehavior.RemoveAnimationStartedHandler(GifDisplay, GifDisplay_AnimationStarted);
+                AnimationBehavior.RemoveErrorHandler(GifDisplay, GifDisplay_AnimationError);
                 StopGifDisplay();
                 StopWebMDisplay();
+                ResetPlaybackProgress();
                 _cursorHideTimer?.Stop();
                 if (_webMInitialized && WebMDisplay.CoreWebView2 != null)
                 {
@@ -177,6 +197,7 @@ public partial class SlideshowWindow : Window
         {
             _videoLoopTimer?.Stop();
             _mediaReadyForLooping = false;
+            ResetPlaybackProgress();
             SkipUnsupportedAndContinue();
         }
 
@@ -190,6 +211,20 @@ public partial class SlideshowWindow : Window
                 // File is loaded and ready, start playback
                 _mediaReadyForLooping = true;
                 _videoLoopTimer?.Start();
+
+                if (VideoDisplay.NaturalDuration.HasTimeSpan
+                    && PlaybackProgressCalculator.TryCalculateRatio(
+                        VideoDisplay.Position,
+                        VideoDisplay.NaturalDuration.TimeSpan,
+                        out var initialRatio))
+                {
+                    SetPlaybackProgress(initialRatio);
+                    _playbackProgressTimer?.Start();
+                }
+                else
+                {
+                    ResetPlaybackProgress();
+                }
 
                 VideoDisplay.Play();
             }
@@ -242,11 +277,64 @@ public partial class SlideshowWindow : Window
             try
             {
                 VideoDisplay.Position = TimeSpan.Zero;
+                if (VideoDisplay.NaturalDuration.HasTimeSpan && VideoDisplay.NaturalDuration.TimeSpan > TimeSpan.Zero)
+                {
+                    SetPlaybackProgress(0.0);
+                }
                 VideoDisplay.Play();
             }
             catch
             {
                 // Ignore transient playback state issues.
+            }
+        }
+
+        /// <summary>
+        /// Periodically updates the bottom progress line for MediaElement videos.
+        /// </summary>
+        private void PlaybackProgressTimer_Tick(object? sender, EventArgs e)
+        {
+            try
+            {
+                if (_isClosing || !_mediaReadyForLooping || VideoDisplay.Source == null || !VideoDisplay.NaturalDuration.HasTimeSpan)
+                    return;
+
+                if (PlaybackProgressCalculator.TryCalculateRatio(
+                    VideoDisplay.Position,
+                    VideoDisplay.NaturalDuration.TimeSpan,
+                    out var ratio))
+                {
+                    SetPlaybackProgress(ratio);
+                }
+            }
+            catch
+            {
+                // Ignore transient timing issues.
+            }
+        }
+
+        private void ResetPlaybackProgress()
+        {
+            _playbackProgressTimer?.Stop();
+            if (PlaybackProgressScale != null)
+            {
+                PlaybackProgressScale.ScaleX = 0.0;
+            }
+            if (PlaybackProgressBar != null)
+            {
+                PlaybackProgressBar.Visibility = Visibility.Collapsed;
+            }
+        }
+
+        private void SetPlaybackProgress(double ratio)
+        {
+            if (_isClosing || PlaybackProgressBar == null || PlaybackProgressScale == null)
+                return;
+
+            PlaybackProgressScale.ScaleX = Math.Clamp(ratio, 0.0, 1.0);
+            if (PlaybackProgressBar.Visibility != Visibility.Visible)
+            {
+                PlaybackProgressBar.Visibility = Visibility.Visible;
             }
         }
 
@@ -348,6 +436,8 @@ public partial class SlideshowWindow : Window
             VideoDisplay.Stop();
             VideoDisplay.Source = null;
             StopWebMDisplay();
+            StopGifDisplay();
+            ResetPlaybackProgress();
 
             var fullPath = System.IO.Path.GetFullPath(currentImage.FilePath);
             if (!System.IO.File.Exists(fullPath))
@@ -374,6 +464,7 @@ public partial class SlideshowWindow : Window
             VideoDisplay.Source = null;
             StopGifDisplay();
             StopWebMDisplay();
+            ResetPlaybackProgress();
 
             System.Windows.Media.Imaging.BitmapSource? imageSource = null;
 
@@ -422,6 +513,7 @@ public partial class SlideshowWindow : Window
             VideoDisplay.Source = null;
             StopGifDisplay();
             StopWebMDisplay();
+            ResetPlaybackProgress();
             VideoDisplay.Visibility = Visibility.Collapsed;
             VideoNotSupportedOverlay.Visibility = Visibility.Collapsed;
             ImageDisplay.Visibility = Visibility.Visible;
@@ -441,6 +533,7 @@ public partial class SlideshowWindow : Window
             VideoDisplay.Stop();
             VideoDisplay.Source = null;
             StopGifDisplay();
+            ResetPlaybackProgress();
 
             VideoDisplay.Visibility = Visibility.Collapsed;
             VideoNotSupportedOverlay.Visibility = Visibility.Collapsed;
@@ -616,6 +709,7 @@ public partial class SlideshowWindow : Window
             _webMLoadGeneration++;
             _isWebMActive = false;
             WebMDisplay.Visibility = Visibility.Collapsed;
+            ResetPlaybackProgress();
 
             if (_webMInitialized && !_isClosing && WebMDisplay.CoreWebView2 != null)
             {
@@ -645,6 +739,7 @@ public partial class SlideshowWindow : Window
             ImageDisplay.Visibility = Visibility.Collapsed;
             ImageDisplay.Source = null;
             VideoNotSupportedOverlay.Visibility = Visibility.Collapsed;
+            ResetPlaybackProgress();
 
             if (_webMInitialized && WebMDisplay.CoreWebView2 != null)
             {
@@ -700,6 +795,14 @@ public partial class SlideshowWindow : Window
                             "WebM playback opened: {Source} ({Details})",
                             payload.Src ?? "(unknown)",
                             payload.Message ?? string.Empty);
+                    }
+                    break;
+                case "progress":
+                    if (_isWebMActive
+                        && payload.LoadId == _webMLoadGeneration
+                        && PlaybackProgressCalculator.TryCalculateRatio(payload.CurrentTime, payload.Duration, out var ratio))
+                    {
+                        SetPlaybackProgress(ratio);
                     }
                     break;
                 case "debug":
@@ -804,6 +907,7 @@ public partial class SlideshowWindow : Window
                 VideoDisplay.Source = null;
                 StopGifDisplay();
                 StopWebMDisplay();
+                ResetPlaybackProgress();
                 
                 // Ensure we have a valid file path
                 if (!System.IO.File.Exists(videoPath))
@@ -881,8 +985,96 @@ public partial class SlideshowWindow : Window
     /// </summary>
     private void StopGifDisplay()
     {
+        _gifLoadGeneration++;
+        DetachGifAnimator();
         AnimationBehavior.SetSourceUri(GifDisplay, null);
         GifDisplay.Visibility = Visibility.Collapsed;
+    }
+
+    private void DetachGifAnimator()
+    {
+        if (_gifAnimator != null)
+        {
+            _gifAnimator.CurrentFrameChanged -= GifAnimator_CurrentFrameChanged;
+            _gifAnimator = null;
+        }
+    }
+
+    private void GifDisplay_AnimationLoaded(object sender, RoutedEventArgs e)
+    {
+        AttachGifAnimator();
+    }
+
+    private void GifDisplay_AnimationStarted(DependencyObject d, AnimationStartedEventArgs e)
+    {
+        AttachGifAnimator();
+    }
+
+    private void GifDisplay_AnimationError(DependencyObject d, AnimationErrorEventArgs e)
+    {
+        DetachGifAnimator();
+        ResetPlaybackProgress();
+    }
+
+    private void AttachGifAnimator()
+    {
+        if (_isClosing || GifDisplay.Visibility != Visibility.Visible)
+            return;
+
+        var animator = AnimationBehavior.GetAnimator(GifDisplay);
+        if (animator == null || ReferenceEquals(animator, _gifAnimator))
+            return;
+
+        DetachGifAnimator();
+
+        if (animator.FrameCount <= 1)
+        {
+            ResetPlaybackProgress();
+            return;
+        }
+
+        _gifAnimator = animator;
+        _gifAnimator.CurrentFrameChanged += GifAnimator_CurrentFrameChanged;
+        UpdateGifPlaybackProgress(animator);
+    }
+
+    private void GifAnimator_CurrentFrameChanged(object? sender, EventArgs e)
+    {
+        if (_isClosing || GifDisplay.Visibility != Visibility.Visible)
+            return;
+
+        if (sender is not Animator animator || !ReferenceEquals(animator, _gifAnimator))
+            return;
+
+        if (!Dispatcher.CheckAccess())
+        {
+            var generation = _gifLoadGeneration;
+            Dispatcher.BeginInvoke(() =>
+            {
+                if (!_isClosing && generation == _gifLoadGeneration && ReferenceEquals(animator, _gifAnimator))
+                {
+                    UpdateGifPlaybackProgress(animator);
+                }
+            });
+            return;
+        }
+
+        UpdateGifPlaybackProgress(animator);
+    }
+
+    private void UpdateGifPlaybackProgress(Animator animator)
+    {
+        if (PlaybackProgressCalculator.TryCalculateFrameRatio(
+            animator.CurrentFrameIndex,
+            animator.FrameCount,
+            out var ratio))
+        {
+            SetPlaybackProgress(ratio);
+        }
+        else
+        {
+            ResetPlaybackProgress();
+        }
     }
 
     /// <summary>

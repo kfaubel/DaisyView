@@ -72,6 +72,13 @@ public class AppConstantsTests
     }
 
     [Fact]
+    public void Timing_PlaybackProgressUpdateInterval_IsReasonable()
+    {
+        Assert.True(AppConstants.Timing.PlaybackProgressUpdateInterval.TotalMilliseconds >= 16);
+        Assert.True(AppConstants.Timing.PlaybackProgressUpdateInterval.TotalMilliseconds <= 100);
+    }
+
+    [Fact]
     public void Timing_CursorHideDelay_IsReasonable()
     {
         Assert.True(AppConstants.Timing.CursorHideDelay.TotalSeconds >= 1);

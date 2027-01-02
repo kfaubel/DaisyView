@@ -66,6 +66,11 @@ public static class AppConstants
         public static readonly TimeSpan VideoLoopCheckInterval = TimeSpan.FromMilliseconds(100);
 
         /// <summary>
+        /// Interval for updating the playback progress indicator (~30 fps)
+        /// </summary>
+        public static readonly TimeSpan PlaybackProgressUpdateInterval = TimeSpan.FromMilliseconds(33);
+
+        /// <summary>
         /// Time before cursor is hidden in slideshow mode
         /// </summary>
         public static readonly TimeSpan CursorHideDelay = TimeSpan.FromSeconds(2);

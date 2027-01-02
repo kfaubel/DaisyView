@@ -336,11 +336,62 @@ public static class WebView2MediaHelper
       let isStopping = false;
       let lastX = -1;
       let lastY = -1;
+      let progressRafId = 0;
+      let lastProgressSentAt = 0;
+      let lastPostedRatio = -1;
 
       function post(payload) {
         if (window.chrome && window.chrome.webview) {
           window.chrome.webview.postMessage(payload);
         }
+      }
+
+      function stopProgressLoop() {
+        if (progressRafId) {
+          cancelAnimationFrame(progressRafId);
+          progressRafId = 0;
+        }
+        lastProgressSentAt = 0;
+        lastPostedRatio = -1;
+      }
+
+      function postProgress(force) {
+        if (isStopping || !video.getAttribute('src')) return;
+        const duration = video.duration;
+        if (!Number.isFinite(duration) || duration <= 0) return;
+        const currentTime = Number.isFinite(video.currentTime) ? video.currentTime : 0;
+        const ratio = Math.min(1, Math.max(0, currentTime / duration));
+        if (!force && lastPostedRatio >= 0 && Math.abs(ratio - lastPostedRatio) < 0.0005) {
+          return;
+        }
+        lastPostedRatio = ratio;
+        post({
+          type: 'progress',
+          loadId: activeLoadId,
+          currentTime: currentTime,
+          duration: duration
+        });
+      }
+
+      function startProgressLoop() {
+        if (progressRafId || isStopping || !video.getAttribute('src')) return;
+        const loopLoadId = activeLoadId;
+        const tick = (now) => {
+          if (isStopping || activeLoadId !== loopLoadId || !video.getAttribute('src')) {
+            progressRafId = 0;
+            return;
+          }
+          if (!lastProgressSentAt || (now - lastProgressSentAt) >= 33) {
+            lastProgressSentAt = now;
+            postProgress(false);
+          }
+          if (!video.paused && !video.ended) {
+            progressRafId = requestAnimationFrame(tick);
+          } else {
+            progressRafId = 0;
+          }
+        };
+        progressRafId = requestAnimationFrame(tick);
       }
 
       window.addEventListener('error', (e) => {
@@ -376,11 +427,30 @@ public static class WebView2MediaHelper
           src: video.currentSrc || video.src,
           message: video.videoWidth + 'x' + video.videoHeight + ' duration=' + video.duration
         });
+        postProgress(true);
+        startProgressLoop();
+      });
+
+      video.addEventListener('durationchange', () => {
+        if (isStopping || !video.getAttribute('src')) return;
+        postProgress(true);
       });
 
       video.addEventListener('playing', () => {
         if (isStopping || !video.getAttribute('src')) return;
         post({ type: 'debug', loadId: activeLoadId, message: 'playing' });
+        postProgress(false);
+        startProgressLoop();
+      });
+
+      video.addEventListener('timeupdate', () => {
+        if (isStopping || !video.getAttribute('src')) return;
+        postProgress(false);
+      });
+
+      video.addEventListener('seeked', () => {
+        if (isStopping || !video.getAttribute('src')) return;
+        postProgress(true);
       });
 
       video.addEventListener('stalled', () => {
@@ -390,6 +460,7 @@ public static class WebView2MediaHelper
 
       video.addEventListener('error', () => {
         if (isStopping || !video.getAttribute('src')) return;
+        stopProgressLoop();
         const err = video.error;
         post({
           type: 'error',
@@ -403,6 +474,7 @@ public static class WebView2MediaHelper
       window.daisyPlayer = {
         load(url, audioEnabled, loadId) {
           try {
+            stopProgressLoop();
             activeLoadId = loadId;
             isStopping = false;
             video.muted = !audioEnabled;
@@ -453,6 +525,7 @@ public static class WebView2MediaHelper
         stop() {
           isStopping = true;
           activeLoadId++;
+          stopProgressLoop();
           try {
             video.pause();
             video.removeAttribute('src');
