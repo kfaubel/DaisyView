@@ -262,6 +262,9 @@
                             <RowDefinition Height="Auto" />
                             <RowDefinition Height="Auto" />
                             <RowDefinition Height="Auto" />
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="Auto" />
                         </Grid.RowDefinitions>
 
                         <TextBlock Grid.Row="0" Grid.Column="0" FontSize="11" FontWeight="Bold" Foreground="#333333" Margin="0,0,0,4">Right Arrow</TextBlock>
@@ -273,11 +276,20 @@
                         <TextBlock Grid.Row="2" Grid.Column="0" FontSize="11" FontWeight="Bold" Foreground="#333333" Margin="0,0,0,4">Space</TextBlock>
                         <TextBlock Grid.Row="2" Grid.Column="1" FontSize="11" Foreground="#666666" Margin="0,0,0,4">Mark/unmark current image</TextBlock>
 
-                        <TextBlock Grid.Row="3" Grid.Column="0" FontSize="11" FontWeight="Bold" Foreground="#333333" Margin="0,0,0,4">M</TextBlock>
-                        <TextBlock Grid.Row="3" Grid.Column="1" FontSize="11" Foreground="#666666" Margin="0,0,0,4">Mute/unmute audio (videos)</TextBlock>
+                        <TextBlock Grid.Row="3" Grid.Column="0" FontSize="11" FontWeight="Bold" Foreground="#333333" Margin="0,0,0,4">P</TextBlock>
+                        <TextBlock Grid.Row="3" Grid.Column="1" FontSize="11" Foreground="#666666" Margin="0,0,0,4">Pause/resume playback (animated files)</TextBlock>
 
-                        <TextBlock Grid.Row="4" Grid.Column="0" FontSize="11" FontWeight="Bold" Foreground="#333333">Escape / F11</TextBlock>
-                        <TextBlock Grid.Row="4" Grid.Column="1" FontSize="11" Foreground="#666666">Exit slideshow</TextBlock>
+                        <TextBlock Grid.Row="4" Grid.Column="0" FontSize="11" FontWeight="Bold" Foreground="#333333" Margin="0,0,0,4">S</TextBlock>
+                        <TextBlock Grid.Row="4" Grid.Column="1" FontSize="11" Foreground="#666666" Margin="0,0,0,4">Skip forward 10 seconds (animated files)</TextBlock>
+
+                        <TextBlock Grid.Row="5" Grid.Column="0" FontSize="11" FontWeight="Bold" Foreground="#333333" Margin="0,0,0,4">B</TextBlock>
+                        <TextBlock Grid.Row="5" Grid.Column="1" FontSize="11" Foreground="#666666" Margin="0,0,0,4">Go back 10 seconds (animated files)</TextBlock>
+
+                        <TextBlock Grid.Row="6" Grid.Column="0" FontSize="11" FontWeight="Bold" Foreground="#333333" Margin="0,0,0,4">M</TextBlock>
+                        <TextBlock Grid.Row="6" Grid.Column="1" FontSize="11" Foreground="#666666" Margin="0,0,0,4">Mute/unmute audio (videos)</TextBlock>
+
+                        <TextBlock Grid.Row="7" Grid.Column="0" FontSize="11" FontWeight="Bold" Foreground="#333333">Escape / F11</TextBlock>
+                        <TextBlock Grid.Row="7" Grid.Column="1" FontSize="11" Foreground="#666666">Exit slideshow</TextBlock>
                     </Grid>
                     
                     <TextBlock Text="Slideshow Mouse Controls" FontSize="14" FontWeight="Bold" Foreground="#555555" Margin="0,12,0,8" />

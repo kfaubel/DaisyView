@@ -71,6 +71,11 @@ public static class AppConstants
         public static readonly TimeSpan PlaybackProgressUpdateInterval = TimeSpan.FromMilliseconds(33);
 
         /// <summary>
+        /// Seek step when skipping forward ('s') or backward ('b') in animated media
+        /// </summary>
+        public static readonly TimeSpan PlaybackSeekStep = TimeSpan.FromSeconds(10);
+
+        /// <summary>
         /// Time before cursor is hidden in slideshow mode
         /// </summary>
         public static readonly TimeSpan CursorHideDelay = TimeSpan.FromSeconds(2);

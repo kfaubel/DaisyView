@@ -79,6 +79,12 @@ public class AppConstantsTests
     }
 
     [Fact]
+    public void Timing_PlaybackSeekStep_IsTenSeconds()
+    {
+        Assert.Equal(TimeSpan.FromSeconds(10), AppConstants.Timing.PlaybackSeekStep);
+    }
+
+    [Fact]
     public void Timing_CursorHideDelay_IsReasonable()
     {
         Assert.True(AppConstants.Timing.CursorHideDelay.TotalSeconds >= 1);

@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
 using System.Text.Json;
 using System.Threading.Tasks;
@@ -14,7 +15,6 @@ using DaisyView.Models;
 using DaisyView.Services;
 using DaisyView.ViewModels;
 using Microsoft.Web.WebView2.Core;
-using XamlAnimatedGif;
 
 namespace DaisyView.Views;
 
@@ -34,9 +34,11 @@ public partial class SlideshowWindow : Window
     private readonly SlideshowSession _session;
     private DispatcherTimer? _videoLoopTimer;
     private DispatcherTimer? _playbackProgressTimer;
+    private DispatcherTimer? _gifFrameTimer;
     private bool _mediaReadyForLooping = false;
-    private Animator? _gifAnimator;
-    private int _gifLoadGeneration;
+    private GifPlaybackController? _gifController;
+    private readonly PlaybackSeekAccumulator _videoSeekAccumulator = new();
+    private bool _isPlaybackPaused;
     private DispatcherTimer? _cursorHideTimer;
     private FitsImageService? _fitsImageService;
     private LoggingService? _loggingService;
@@ -65,6 +67,7 @@ public partial class SlideshowWindow : Window
         public bool CtrlKey { get; set; }
         public bool ShiftKey { get; set; }
         public bool AltKey { get; set; }
+        public bool Repeat { get; set; }
         public int Button { get; set; }
         public double DeltaY { get; set; }
         public double X { get; set; }
@@ -108,10 +111,9 @@ public partial class SlideshowWindow : Window
             _playbackProgressTimer.Interval = AppConstants.Timing.PlaybackProgressUpdateInterval;
             _playbackProgressTimer.Tick += PlaybackProgressTimer_Tick;
 
-            // Wire up GIF animation lifecycle handlers for progress tracking
-            AnimationBehavior.AddLoadedHandler(GifDisplay, GifDisplay_AnimationLoaded);
-            AnimationBehavior.AddAnimationStartedHandler(GifDisplay, GifDisplay_AnimationStarted);
-            AnimationBehavior.AddErrorHandler(GifDisplay, GifDisplay_AnimationError);
+            // Setup frame timer for animated GIF playback
+            _gifFrameTimer = new DispatcherTimer();
+            _gifFrameTimer.Tick += GifFrameTimer_Tick;
 
             // Setup cursor hide timer
             _cursorHideTimer = new DispatcherTimer();
@@ -145,9 +147,7 @@ public partial class SlideshowWindow : Window
                 _webMLoadGeneration++;
                 _videoLoopTimer?.Stop();
                 _playbackProgressTimer?.Stop();
-                AnimationBehavior.RemoveLoadedHandler(GifDisplay, GifDisplay_AnimationLoaded);
-                AnimationBehavior.RemoveAnimationStartedHandler(GifDisplay, GifDisplay_AnimationStarted);
-                AnimationBehavior.RemoveErrorHandler(GifDisplay, GifDisplay_AnimationError);
+                _gifFrameTimer?.Stop();
                 StopGifDisplay();
                 StopWebMDisplay();
                 ResetPlaybackProgress();
@@ -240,6 +240,9 @@ public partial class SlideshowWindow : Window
         /// </summary>
         private void VideoDisplay_MediaEnded(object? sender, RoutedEventArgs e)
         {
+            if (_isPlaybackPaused)
+                return;
+
             RestartPlaybackFromStart();
         }
 
@@ -250,11 +253,14 @@ public partial class SlideshowWindow : Window
         {
             try
             {
-                if (!_mediaReadyForLooping || VideoDisplay.Source == null)
+                if (_isPlaybackPaused || !_mediaReadyForLooping || VideoDisplay.Source == null)
                     return;
 
                 if (VideoDisplay.NaturalDuration.HasTimeSpan)
                 {
+                    if (_videoSeekAccumulator.IsSeekInFlight(VideoDisplay.Position, _isPlaybackPaused, DateTime.UtcNow))
+                        return;
+
                     // Check if video has reached end
                     if (VideoDisplay.Position >= VideoDisplay.NaturalDuration.TimeSpan - AppConstants.Timing.VideoLoopCheckInterval)
                     {
@@ -276,6 +282,7 @@ public partial class SlideshowWindow : Window
         {
             try
             {
+                _videoSeekAccumulator.Reset();
                 VideoDisplay.Position = TimeSpan.Zero;
                 if (VideoDisplay.NaturalDuration.HasTimeSpan && VideoDisplay.NaturalDuration.TimeSpan > TimeSpan.Zero)
                 {
@@ -299,8 +306,13 @@ public partial class SlideshowWindow : Window
                 if (_isClosing || !_mediaReadyForLooping || VideoDisplay.Source == null || !VideoDisplay.NaturalDuration.HasTimeSpan)
                     return;
 
-                if (PlaybackProgressCalculator.TryCalculateRatio(
+                var displayPosition = _videoSeekAccumulator.GetDisplayPosition(
                     VideoDisplay.Position,
+                    _isPlaybackPaused,
+                    DateTime.UtcNow);
+
+                if (PlaybackProgressCalculator.TryCalculateRatio(
+                    displayPosition,
                     VideoDisplay.NaturalDuration.TimeSpan,
                     out var ratio))
                 {
@@ -316,6 +328,8 @@ public partial class SlideshowWindow : Window
         private void ResetPlaybackProgress()
         {
             _playbackProgressTimer?.Stop();
+            _videoSeekAccumulator.Reset();
+            SetPausedIndicatorVisible(false);
             if (PlaybackProgressScale != null)
             {
                 PlaybackProgressScale.ScaleX = 0.0;
@@ -323,6 +337,141 @@ public partial class SlideshowWindow : Window
             if (PlaybackProgressBar != null)
             {
                 PlaybackProgressBar.Visibility = Visibility.Collapsed;
+            }
+        }
+
+        private void SetPausedIndicatorVisible(bool paused)
+        {
+            _isPlaybackPaused = paused;
+            if (PausedStatusBorder != null)
+            {
+                PausedStatusBorder.Visibility = paused ? Visibility.Visible : Visibility.Collapsed;
+            }
+        }
+
+        private bool CanControlAnimatedPlayback()
+        {
+            if (_isClosing)
+                return false;
+
+            if (_gifController != null && _gifController.IsAnimated && GifDisplay.Visibility == Visibility.Visible)
+                return true;
+
+            if (_mediaReadyForLooping && VideoDisplay.Visibility == Visibility.Visible && VideoDisplay.Source != null)
+                return true;
+
+            if (_isWebMActive && WebMDisplay.Visibility == Visibility.Visible && _webMInitialized && WebMDisplay.CoreWebView2 != null)
+                return true;
+
+            return false;
+        }
+
+        private void TogglePlaybackPause()
+        {
+            if (!CanControlAnimatedPlayback())
+                return;
+
+            var nextPaused = !_isPlaybackPaused;
+            SetPausedIndicatorVisible(nextPaused);
+
+            if (_gifController != null && _gifController.IsAnimated && GifDisplay.Visibility == Visibility.Visible)
+            {
+                if (nextPaused)
+                {
+                    _gifFrameTimer?.Stop();
+                }
+                else if (_gifFrameTimer != null)
+                {
+                    _gifFrameTimer.Interval = _gifController.CurrentFrameDelay;
+                    _gifFrameTimer.Start();
+                }
+                return;
+            }
+
+            if (_mediaReadyForLooping && VideoDisplay.Visibility == Visibility.Visible && VideoDisplay.Source != null)
+            {
+                try
+                {
+                    if (nextPaused)
+                    {
+                        _videoLoopTimer?.Stop();
+                        _playbackProgressTimer?.Stop();
+                        VideoDisplay.Pause();
+                    }
+                    else
+                    {
+                        VideoDisplay.Play();
+                        _videoLoopTimer?.Start();
+                        _playbackProgressTimer?.Start();
+                    }
+                }
+                catch
+                {
+                    // Ignore transient MediaElement state errors.
+                }
+                return;
+            }
+
+            if (_isWebMActive && WebMDisplay.Visibility == Visibility.Visible && _webMInitialized && WebMDisplay.CoreWebView2 != null)
+            {
+                var pausedLiteral = nextPaused ? "true" : "false";
+                _ = WebMDisplay.CoreWebView2.ExecuteScriptAsync(
+                    $"window.daisyPlayer && window.daisyPlayer.setPaused({pausedLiteral});");
+            }
+        }
+
+        private void SeekPlaybackBy(TimeSpan delta)
+        {
+            if (!CanControlAnimatedPlayback())
+                return;
+
+            if (_gifController != null && _gifController.IsAnimated && GifDisplay.Visibility == Visibility.Visible)
+            {
+                var nextDelay = _gifController.SeekBy(delta);
+                SetPlaybackProgress(_gifController.ProgressRatio);
+
+                if (!_isPlaybackPaused && _gifFrameTimer != null)
+                {
+                    _gifFrameTimer.Stop();
+                    _gifFrameTimer.Interval = nextDelay;
+                    _gifFrameTimer.Start();
+                }
+                return;
+            }
+
+            if (_mediaReadyForLooping && VideoDisplay.Visibility == Visibility.Visible && VideoDisplay.Source != null)
+            {
+                try
+                {
+                    if (!VideoDisplay.NaturalDuration.HasTimeSpan)
+                        return;
+
+                    var duration = VideoDisplay.NaturalDuration.TimeSpan;
+                    var target = _videoSeekAccumulator.Accumulate(
+                        VideoDisplay.Position,
+                        duration,
+                        delta,
+                        _isPlaybackPaused,
+                        DateTime.UtcNow);
+
+                    VideoDisplay.Position = target;
+                    if (PlaybackProgressCalculator.TryCalculateRatio(target, duration, out var ratio))
+                    {
+                        SetPlaybackProgress(ratio);
+                    }
+                }
+                catch
+                {
+                    // Ignore transient MediaElement seek errors.
+                }
+                return;
+            }
+
+            if (_isWebMActive && WebMDisplay.Visibility == Visibility.Visible && _webMInitialized && WebMDisplay.CoreWebView2 != null)
+            {
+                var secondsLiteral = delta.TotalSeconds.ToString("R", CultureInfo.InvariantCulture);
+                _ = WebMDisplay.CoreWebView2.ExecuteScriptAsync(
+                    $"window.daisyPlayer && window.daisyPlayer.seekBy({secondsLiteral});");
             }
         }
 
@@ -448,9 +597,15 @@ public partial class SlideshowWindow : Window
             ImageDisplay.Visibility = Visibility.Collapsed;
             GifDisplay.Visibility = Visibility.Visible;
 
-            // XamlAnimatedGif applies proper frame compositing and loops forever natively
-            AnimationBehavior.SetRepeatBehavior(GifDisplay, RepeatBehavior.Forever);
-            AnimationBehavior.SetSourceUri(GifDisplay, new Uri(fullPath, UriKind.Absolute));
+            _gifController = GifPlaybackController.LoadFromFile(fullPath);
+            GifDisplay.Source = _gifController.Bitmap;
+
+            if (_gifController.IsAnimated && _gifFrameTimer != null)
+            {
+                SetPlaybackProgress(_gifController.ProgressRatio);
+                _gifFrameTimer.Interval = _gifController.CurrentFrameDelay;
+                _gifFrameTimer.Start();
+            }
         }
 
         /// <summary>
@@ -872,6 +1027,21 @@ public partial class SlideshowWindow : Window
                     if (!payload.CtrlKey && !payload.AltKey)
                         ToggleAudio();
                     break;
+                case "p":
+                case "P":
+                    if (!payload.CtrlKey && !payload.AltKey && !payload.Repeat)
+                        TogglePlaybackPause();
+                    break;
+                case "s":
+                case "S":
+                    if (!payload.CtrlKey && !payload.AltKey)
+                        SeekPlaybackBy(AppConstants.Timing.PlaybackSeekStep);
+                    break;
+                case "b":
+                case "B":
+                    if (!payload.CtrlKey && !payload.AltKey)
+                        SeekPlaybackBy(-AppConstants.Timing.PlaybackSeekStep);
+                    break;
                 case "Escape":
                 case "F11":
                     Close();
@@ -981,99 +1151,37 @@ public partial class SlideshowWindow : Window
     }
 
     /// <summary>
-    /// Stops XamlAnimatedGif playback and hides the GIF display element.
+    /// Stops GIF playback and releases the active GIF controller.
     /// </summary>
     private void StopGifDisplay()
     {
-        _gifLoadGeneration++;
-        DetachGifAnimator();
-        AnimationBehavior.SetSourceUri(GifDisplay, null);
+        _gifFrameTimer?.Stop();
+        GifDisplay.Source = null;
+        _gifController?.Dispose();
+        _gifController = null;
         GifDisplay.Visibility = Visibility.Collapsed;
     }
 
-    private void DetachGifAnimator()
+    private void GifFrameTimer_Tick(object? sender, EventArgs e)
     {
-        if (_gifAnimator != null)
+        if (_isClosing || _isPlaybackPaused || _gifController == null || !_gifController.IsAnimated)
         {
-            _gifAnimator.CurrentFrameChanged -= GifAnimator_CurrentFrameChanged;
-            _gifAnimator = null;
-        }
-    }
-
-    private void GifDisplay_AnimationLoaded(object sender, RoutedEventArgs e)
-    {
-        AttachGifAnimator();
-    }
-
-    private void GifDisplay_AnimationStarted(DependencyObject d, AnimationStartedEventArgs e)
-    {
-        AttachGifAnimator();
-    }
-
-    private void GifDisplay_AnimationError(DependencyObject d, AnimationErrorEventArgs e)
-    {
-        DetachGifAnimator();
-        ResetPlaybackProgress();
-    }
-
-    private void AttachGifAnimator()
-    {
-        if (_isClosing || GifDisplay.Visibility != Visibility.Visible)
-            return;
-
-        var animator = AnimationBehavior.GetAnimator(GifDisplay);
-        if (animator == null || ReferenceEquals(animator, _gifAnimator))
-            return;
-
-        DetachGifAnimator();
-
-        if (animator.FrameCount <= 1)
-        {
-            ResetPlaybackProgress();
+            _gifFrameTimer?.Stop();
             return;
         }
 
-        _gifAnimator = animator;
-        _gifAnimator.CurrentFrameChanged += GifAnimator_CurrentFrameChanged;
-        UpdateGifPlaybackProgress(animator);
-    }
-
-    private void GifAnimator_CurrentFrameChanged(object? sender, EventArgs e)
-    {
-        if (_isClosing || GifDisplay.Visibility != Visibility.Visible)
-            return;
-
-        if (sender is not Animator animator || !ReferenceEquals(animator, _gifAnimator))
-            return;
-
-        if (!Dispatcher.CheckAccess())
+        try
         {
-            var generation = _gifLoadGeneration;
-            Dispatcher.BeginInvoke(() =>
+            var nextDelay = _gifController.AdvanceFrame();
+            SetPlaybackProgress(_gifController.ProgressRatio);
+            if (_gifFrameTimer != null)
             {
-                if (!_isClosing && generation == _gifLoadGeneration && ReferenceEquals(animator, _gifAnimator))
-                {
-                    UpdateGifPlaybackProgress(animator);
-                }
-            });
-            return;
+                _gifFrameTimer.Interval = nextDelay;
+            }
         }
-
-        UpdateGifPlaybackProgress(animator);
-    }
-
-    private void UpdateGifPlaybackProgress(Animator animator)
-    {
-        if (PlaybackProgressCalculator.TryCalculateFrameRatio(
-            animator.CurrentFrameIndex,
-            animator.FrameCount,
-            out var ratio))
+        catch
         {
-            SetPlaybackProgress(ratio);
-        }
-        else
-        {
-            ResetPlaybackProgress();
+            _gifFrameTimer?.Stop();
         }
     }
 
@@ -1232,6 +1340,29 @@ public partial class SlideshowWindow : Window
             case Key.M:
                 if (modifiers == ModifierKeys.None || modifiers == ModifierKeys.Shift)
                     ToggleAudio();
+                else
+                    e.Handled = false;
+                break;
+            case Key.P:
+                if (modifiers == ModifierKeys.None || modifiers == ModifierKeys.Shift)
+                {
+                    if (!e.IsRepeat)
+                        TogglePlaybackPause();
+                }
+                else
+                {
+                    e.Handled = false;
+                }
+                break;
+            case Key.S:
+                if (modifiers == ModifierKeys.None || modifiers == ModifierKeys.Shift)
+                    SeekPlaybackBy(AppConstants.Timing.PlaybackSeekStep);
+                else
+                    e.Handled = false;
+                break;
+            case Key.B:
+                if (modifiers == ModifierKeys.None || modifiers == ModifierKeys.Shift)
+                    SeekPlaybackBy(-AppConstants.Timing.PlaybackSeekStep);
                 else
                     e.Handled = false;
                 break;

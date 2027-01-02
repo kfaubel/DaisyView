@@ -23,7 +23,7 @@
                VerticalAlignment="Center"
                Visibility="Visible" />
 
-        <!-- GIF Display (XamlAnimatedGif handles compositing and infinite looping) -->
+        <!-- GIF Display (GifPlaybackController handles compositing, pause, and seeking) -->
         <Image x:Name="GifDisplay"
                Grid.Row="0"
                Stretch="Uniform"
@@ -101,6 +101,23 @@
                        ToolTip="Toggle audio (M)"
                        MouseDown="AudioStatusDisplay_MouseDown" />
         </Grid>
+
+        <!-- Paused Indicator at Bottom Center (always visible while paused) -->
+        <Border x:Name="PausedStatusBorder"
+                Grid.Row="1"
+                HorizontalAlignment="Center"
+                VerticalAlignment="Center"
+                Background="Black"
+                Padding="10,2"
+                Visibility="Collapsed"
+                IsHitTestVisible="False">
+            <TextBlock x:Name="PausedStatusDisplay"
+                       Text="Paused"
+                       Foreground="White"
+                       FontSize="14"
+                       FontWeight="SemiBold"
+                       VerticalAlignment="Center" />
+        </Border>
 
         <!-- Thin Playback Progress Line at Bottom Edge (animated media only) -->
         <Grid x:Name="PlaybackProgressBar"

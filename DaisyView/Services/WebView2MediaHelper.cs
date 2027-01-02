@@ -339,10 +339,21 @@ public static class WebView2MediaHelper
       let progressRafId = 0;
       let lastProgressSentAt = 0;
       let lastPostedRatio = -1;
+      let pendingSeekTarget = null;
+      let pendingSeekClearTimer = 0;
+      let isPausedRequested = false;
 
       function post(payload) {
         if (window.chrome && window.chrome.webview) {
           window.chrome.webview.postMessage(payload);
+        }
+      }
+
+      function clearPendingSeek() {
+        pendingSeekTarget = null;
+        if (pendingSeekClearTimer) {
+          clearTimeout(pendingSeekClearTimer);
+          pendingSeekClearTimer = 0;
         }
       }
 
@@ -355,12 +366,11 @@ public static class WebView2MediaHelper
         lastPostedRatio = -1;
       }
 
-      function postProgress(force) {
+      function postProgressWithTime(currentTime, duration, force) {
         if (isStopping || !video.getAttribute('src')) return;
-        const duration = video.duration;
         if (!Number.isFinite(duration) || duration <= 0) return;
-        const currentTime = Number.isFinite(video.currentTime) ? video.currentTime : 0;
-        const ratio = Math.min(1, Math.max(0, currentTime / duration));
+        const safeTime = Number.isFinite(currentTime) ? currentTime : 0;
+        const ratio = Math.min(1, Math.max(0, safeTime / duration));
         if (!force && lastPostedRatio >= 0 && Math.abs(ratio - lastPostedRatio) < 0.0005) {
           return;
         }
@@ -368,9 +378,24 @@ public static class WebView2MediaHelper
         post({
           type: 'progress',
           loadId: activeLoadId,
-          currentTime: currentTime,
+          currentTime: safeTime,
           duration: duration
         });
+      }
+
+      function postProgress(force) {
+        if (isStopping || !video.getAttribute('src')) return;
+        const duration = video.duration;
+        if (!Number.isFinite(duration) || duration <= 0) return;
+        const currentTime = Number.isFinite(video.currentTime) ? video.currentTime : 0;
+        if (pendingSeekTarget !== null) {
+          if (!video.seeking && Math.abs(currentTime - pendingSeekTarget) < 0.75) {
+            clearPendingSeek();
+          } else {
+            return;
+          }
+        }
+        postProgressWithTime(currentTime, duration, force);
       }
 
       function startProgressLoop() {
@@ -427,8 +452,13 @@ public static class WebView2MediaHelper
           src: video.currentSrc || video.src,
           message: video.videoWidth + 'x' + video.videoHeight + ' duration=' + video.duration
         });
-        postProgress(true);
-        startProgressLoop();
+        if (isPausedRequested) {
+          try { video.pause(); } catch (_) {}
+          postProgress(true);
+        } else {
+          postProgress(true);
+          startProgressLoop();
+        }
       });
 
       video.addEventListener('durationchange', () => {
@@ -438,6 +468,10 @@ public static class WebView2MediaHelper
 
       video.addEventListener('playing', () => {
         if (isStopping || !video.getAttribute('src')) return;
+        if (isPausedRequested) {
+          try { video.pause(); } catch (_) {}
+          return;
+        }
         post({ type: 'debug', loadId: activeLoadId, message: 'playing' });
         postProgress(false);
         startProgressLoop();
@@ -450,6 +484,14 @@ public static class WebView2MediaHelper
 
       video.addEventListener('seeked', () => {
         if (isStopping || !video.getAttribute('src')) return;
+        if (pendingSeekTarget !== null) {
+          const currentTime = Number.isFinite(video.currentTime) ? video.currentTime : 0;
+          if (!video.seeking && Math.abs(currentTime - pendingSeekTarget) < 0.75) {
+            clearPendingSeek();
+            postProgress(true);
+          }
+          return;
+        }
         postProgress(true);
       });
 
@@ -475,6 +517,8 @@ public static class WebView2MediaHelper
         load(url, audioEnabled, loadId) {
           try {
             stopProgressLoop();
+            clearPendingSeek();
+            isPausedRequested = false;
             activeLoadId = loadId;
             isStopping = false;
             video.muted = !audioEnabled;
@@ -515,6 +559,47 @@ public static class WebView2MediaHelper
           video.muted = !!muted;
           video.volume = muted ? 0.0 : 1.0;
         },
+        setPaused(paused) {
+          if (isStopping || !video.getAttribute('src')) return;
+          isPausedRequested = !!paused;
+          if (isPausedRequested) {
+            stopProgressLoop();
+            try {
+              video.pause();
+            } catch (_) {
+            }
+            postProgress(true);
+          } else {
+            const playPromise = video.play();
+            if (playPromise && typeof playPromise.catch === 'function') {
+              playPromise.catch(() => {});
+            }
+            startProgressLoop();
+          }
+        },
+        seekBy(deltaSeconds) {
+          if (isStopping || !video.getAttribute('src')) return;
+          const duration = video.duration;
+          if (!Number.isFinite(duration) || duration <= 0) return;
+          const baseTime = (pendingSeekTarget !== null)
+            ? pendingSeekTarget
+            : (Number.isFinite(video.currentTime) ? video.currentTime : 0);
+          const maxTime = duration > 0.05 ? duration - 0.05 : duration;
+          const target = Math.min(maxTime, Math.max(0, baseTime + deltaSeconds));
+          pendingSeekTarget = target;
+          if (pendingSeekClearTimer) {
+            clearTimeout(pendingSeekClearTimer);
+          }
+          pendingSeekClearTimer = setTimeout(() => {
+            pendingSeekTarget = null;
+            pendingSeekClearTimer = 0;
+          }, 1000);
+          try {
+            video.currentTime = target;
+          } catch (_) {
+          }
+          postProgressWithTime(target, duration, true);
+        },
         setCursorHidden(hidden) {
           if (hidden) {
             document.documentElement.classList.add('hide-cursor');
@@ -525,6 +610,8 @@ public static class WebView2MediaHelper
         stop() {
           isStopping = true;
           activeLoadId++;
+          isPausedRequested = false;
+          clearPendingSeek();
           stopProgressLoop();
           try {
             video.pause();
@@ -542,7 +629,8 @@ public static class WebView2MediaHelper
           code: e.code,
           ctrlKey: e.ctrlKey,
           shiftKey: e.shiftKey,
-          altKey: e.altKey
+          altKey: e.altKey,
+          repeat: !!e.repeat
         });
         e.preventDefault();
       });
